@@ -1,0 +1,106 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>家当管理</title>
+<link rel="stylesheet" href="css/style.css?v=20261227b">
+<!-- 暗夜模式：主题初始化与暗色样式（宿主提供，独立运行 404 忽略） -->
+<script src="../../js/theme.js"></script>
+<link rel="stylesheet" href="../../css/theme-dark.css?v=1.0.1">
+</head>
+<body>
+
+<!-- 顶部栏 -->
+<header class="topbar">
+  <div class="tb-row">
+    <div class="brand">
+      <div class="brand-seal">🗄️</div>
+      <div class="brand-text">
+        <h1>家当管理</h1>
+        <span id="hdrSub">证件合同账号药品，一处打理</span>
+      </div>
+    </div>
+    <div class="topbar-tools">
+      <button class="icon-btn" id="btnSearch" title="搜索">🔍</button>
+      <button class="icon-btn" id="btnTheme" title="深浅色切换">🌓</button>
+      <button class="icon-btn" id="btnHome" title="返回小家庭">⌂</button>
+    </div>
+  </div>
+  <div class="search-row" id="searchRow" style="display:none">
+    <input id="searchInput" placeholder="搜索名称 / 备注 / 编号 / 账号…">
+  </div>
+</header>
+
+<!-- 隐私加密锁定横幅（启用加密且本会话未解锁时显示，点击解锁） -->
+<div class="priv-banner hidden" id="privBanner">🔒 敏感字段已锁定 · 点击输入口令解锁</div>
+
+<!-- 主区 -->
+<main id="main">
+  <section class="view active" id="view-due"><div class="scroll-area" id="dueWrap"></div></section>
+  <section class="view" id="view-all"><div class="scroll-area" id="allWrap"></div></section>
+  <section class="view" id="view-meds"><div class="scroll-area" id="medsWrap"></div></section>
+  <section class="view" id="view-me"><div class="scroll-area" id="meWrap"></div></section>
+  <div class="fab-col" id="fabCol"><button class="fab" id="fab">＋ 添加</button></div>
+  <div class="batch-bar hidden" id="batchBar">
+    <button class="bb-btn" id="bbDone">标记处理</button>
+    <button class="bb-btn danger" id="bbDel">删除</button>
+    <button class="bb-btn ghost" id="bbCancel">取消</button>
+  </div>
+</main>
+
+<!-- 底部导航 -->
+<nav class="tabbar">
+  <button id="tab-due" class="on">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>
+    <span>到期</span>
+  </button>
+  <button id="tab-all">
+    <svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/></svg>
+    <span>家当</span>
+  </button>
+  <button id="tab-meds">
+    <svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M9 8V6a3 3 0 0 1 6 0v2M12 11v6M9 14h6"/></svg>
+    <span>药箱</span>
+  </button>
+  <button id="tab-me">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+    <span>我的</span>
+  </button>
+</nav>
+
+<!-- 隐藏文件输入（附件：图片/PDF，不压缩原样保存） -->
+<input type="file" id="fileInput" multiple accept="image/*,application/pdf" style="display:none">
+<input type="file" id="importInput" accept="application/json,.json" style="display:none">
+
+<!-- 图片预览层 -->
+<div class="imgview hidden" id="imgview"><img id="imgviewEl" alt=""><button id="imgviewClose">✕</button></div>
+
+<!-- 底部弹层 -->
+<div class="sheet-mask" id="sheetMask"><div class="sheet"><div id="sheetBody"></div></div></div>
+
+<!-- 确认弹窗 -->
+<div class="modal-mask" id="modalMask">
+  <div class="modal">
+    <div class="modal-title" id="modalTitle"></div>
+    <div class="modal-msg" id="modalMsg"></div>
+    <div class="modal-btns">
+      <button id="modalCancel">取消</button>
+      <button id="modalOk" class="danger">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="data-ver" id="dataVer"></div>
+
+<!-- 宿主环境（小家庭加载时存在；独立运行时 404 忽略） -->
+<script src="../../js/host.js?v=1.9.0"></script>
+<script src="../../js/sync.js?v=1.6.0"></script>
+<script src="../../js/fileservice.js?v=1.0.0"></script>
+<script src="js/store.js?v=20261227b"></script>
+<script src="js/priv.js?v=20261227b"></script>
+<script src="js/cal-sync.js?v=20261227b"></script>
+<script src="js/app.js?v=20261227b"></script>
+</body>
+</html>
