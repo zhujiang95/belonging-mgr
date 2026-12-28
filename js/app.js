@@ -51,6 +51,369 @@
   }
   function closeSheet() { $('sheetMask').classList.remove('show'); }
 
+  /* ---------- 剪贴板 / 密码生成器（自旧账号管家平移） ---------- */
+  function copyText(txt, tip) {
+    txt = String(txt == null ? '' : txt);
+    if (!txt) { toast('内容为空'); return; }
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = txt;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); toast(tip || '已复制'); } catch (e) { toast('复制失败'); }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () { toast(tip || '已复制'); }, fallback);
+    } else fallback();
+  }
+  // 12 位随机密码：大小写/数字/符号每类至少 1，其余洗牌（与旧账号管家同规格，去掉易混字符）
+  function genPassword() {
+    var U = 'ABCDEFGHJKLMNPQRSTUVWXYZ', L = 'abcdefghijkmnpqrstuvwxyz', D = '23456789', S = '!@#$%&*?';
+    var sets = [U, L, D, S];
+    var out = sets.map(function (set) { return set[Math.floor(Math.random() * set.length)]; });
+    var all = U + L + D + S;
+    while (out.length < 12) out.push(all[Math.floor(Math.random() * all.length)]);
+    for (var i = out.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var t = out[i]; out[i] = out[j]; out[j] = t;
+    }
+    return out.join('');
+  }
+
+  /* ======================================================================
+   * 账号密码分类（旧账号管家 account-vault v1.3.1 UI 平移）
+   * 数据仍存 bel.items + ext.account；「常用」标签 = 旧 fav 置顶。
+   * 卡片：⭐置顶 + 名称 / 账号密码同行（密码默认 ●●●●●● 打码，眼睛单行显隐）/
+   * 🔗网址 / 备注 / 操作行（显示·复制账号·复制密码·复制全部）；点卡片其余区域 = 编辑。
+   * 成员筛选片（全部/成员/通用/＋新增成员）；「全部」视图按成员分组。
+   * ====================================================================== */
+  function hl(text, q) {
+    text = String(text == null ? '' : text);
+    if (!q) return esc(text);
+    var lt = text.toLowerCase(), lq = q.toLowerCase(), out = '', i = 0, idx;
+    while ((idx = lt.indexOf(lq, i)) >= 0) {
+      out += esc(text.slice(i, idx)) + '<mark>' + esc(text.slice(idx, idx + q.length)) + '</mark>';
+      i = idx + q.length;
+    }
+    return out + esc(text.slice(i));
+  }
+  // 账号归属成员：以 item.member 为准（通用角色体系），ext.account.role 为迁移副本不参与判断
+  function accRoleOf(it) { return String(it.member || '').trim(); }
+  // 当前所选分类是否账号密码分类
+  function inAccCat() {
+    if (!state.cat) return false;
+    var c = S.cat(state.cat);
+    return !!(c && c.key === 'account');
+  }
+  function accToggleFav(it) {
+    var on = !isFav(it);
+    var tags = (it.tags || []).filter(function (t) { return t !== '常用'; });
+    if (on) tags = ['常用'].concat(tags);
+    S.itemUpdate(it.id, { tags: tags.slice(0, 6) });
+  }
+  function accMatches(it, q) {
+    if (state.status === 'todo' && it.done) return false;
+    if (state.accRole !== null && accRoleOf(it) !== state.accRole) return false;
+    if (q) {
+      var a = (it.ext && it.ext.account) || {};
+      var hay = (it.name + '\n' + (a.account || '') + '\n' + (a.url || '')).toLowerCase();
+      if (hay.indexOf(q) < 0) return false;
+    }
+    return true;
+  }
+  // 取密码明文：密文且已解密过 → accPlain（对象或字符串）；未解密返回 null（卡片保持打码）
+  function accPlainPw(it) {
+    var pw = it.ext && it.ext.account ? it.ext.account.password : '';
+    if (!pw) return '';
+    if (!isEncStr(pw)) return pw;
+    var v = accPlain[it.id];
+    if (typeof v === 'string') return v;
+    if (v && typeof v === 'object' && typeof v.password === 'string') return v.password;
+    return null;
+  }
+  function accCardHtml(it, q) {
+    var a = (it.ext && it.ext.account) || {};
+    var vis = state.revealId === it.id;
+    var pwShow = accPlainPw(it);
+    var html = '<div class="acc-card" data-aid="' + esc(it.id) + '">';
+    html += '<div class="ac-title-row">' +
+      '<button class="fav-btn' + (isFav(it) ? '' : ' off') + '" data-accfav="' + esc(it.id) + '" title="收藏置顶">⭐</button>' +
+      '<span class="ac-title">' + hl(it.name, q) + '</span></div>';
+    // 账号+密码同行压缩：账号占余宽（超长省略），密码不超半排，明文时允许换行
+    html += '<div class="ac-duo">' +
+      '<span class="ac-cell acc"><i class="ac-label">账号</i>' +
+      '<span class="ac-val' + (a.account ? '' : ' dim') + '">' +
+      (a.account ? (isEncStr(a.account) ? (privUn() && accPlain[it.id] && accPlain[it.id].account ? esc(accPlain[it.id].account) : '🔒 已加密') : hl(a.account, q)) : '未填写') + '</span></span>' +
+      '<span class="ac-cell pw' + (vis && pwShow ? ' open' : '') + '"><i class="ac-label">密码</i>' +
+      '<span class="ac-val' + (!a.password ? ' dim' : (vis && pwShow ? '' : ' mask')) + '">' +
+      (!a.password ? '未填写' : (vis && pwShow ? hl(pwShow, q) : (isEncStr(a.password) ? '🔒 已加密' : '●●●●●●'))) + '</span></span></div>';
+    if (a.url) html += '<div class="ac-url">🔗 ' + esc(a.url) + '</div>';
+    if (it.note) html += '<div class="ac-note">' + hl(it.note, q) + '</div>';
+    if (a.account || a.password) {
+      html += '<div class="act-row">';
+      if (a.password) html += '<button class="act-btn' + (vis && pwShow ? ' on' : '') + '" data-acceye="' + esc(it.id) + '">' +
+        (vis && pwShow ? '🙈 隐藏' : '👁 显示') + '</button>';
+      if (a.account) html += '<button class="act-btn" data-acccopy="' + esc(it.id) + '" data-ct="acc">📋 复制账号</button>';
+      if (a.password) html += '<button class="act-btn" data-acccopy="' + esc(it.id) + '" data-ct="pw">🔑 复制密码</button>';
+      html += '<button class="act-btn" data-acccopy="' + esc(it.id) + '" data-ct="all">📑 复制全部</button>';
+      html += '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+  // 复制全部：名称/成员/账号/密码/网址/备注，逐行拼接（空项跳过），密码自动解密
+  function accAllText(it) {
+    var a = (it.ext && it.ext.account) || {};
+    var lines = [];
+    if (it.name) lines.push('名称：' + it.name);
+    if (it.member) lines.push('成员：' + it.member);
+    if (a.account) lines.push('账号：' + a.account);
+    if (a.password) {
+      var pw = accPlainPw(it);
+      if (pw === null) { toast('密码已加密，请先解锁再复制全部'); return null; }
+      lines.push('密码：' + pw);
+    }
+    if (a.url) lines.push('网址：' + a.url);
+    if (it.note) lines.push('备注：' + it.note);
+    return lines.join('\n');
+  }
+  function accDoCopy(it, ct) {
+    var a = (it.ext && it.ext.account) || {};
+    if (ct === 'acc') {
+      if (isEncStr(a.account)) {
+        if (!privUn()) { toast('已加密，请先解锁'); return; }
+        copyText(accPlain[it.id] && accPlain[it.id].account || '', '已复制');
+        return;
+      }
+      copyText(a.account, '已复制');
+      return;
+    }
+    if (ct === 'pw') {
+      if (isEncStr(a.password)) {
+        if (!privUn()) { toast('已加密，请先解锁'); return; }
+        var pw = accPlainPw(it);
+        if (pw === null) { P.decryptItem(it).then(function (vals) {
+          if (!vals || vals.password === undefined) { toast('解密失败'); return; }
+          accPlain[it.id] = vals; copyText(vals.password, '已复制');
+        }); return; }
+        copyText(pw, '已复制');
+        return;
+      }
+      copyText(a.password, '已复制');
+      return;
+    }
+    var all = accAllText(it);
+    if (all !== null) copyText(all, '已复制全部信息');
+  }
+  function accDoEye(it) {
+    var a = (it.ext && it.ext.account) || {};
+    if (!a.password) return;
+    if (isEncStr(a.password)) {
+      if (!privUn()) { openUnlockSheet(); return; }
+      if (accPlain[it.id] === undefined) { // 首次点眼睛才解密（一次解密暂存，隐藏即清除）
+        P.decryptItem(it).then(function (vals) {
+          accPlain[it.id] = vals || {};
+          if (state.revealId === it.id) refresh();
+        });
+      }
+    }
+    // 单行明文：切换新行时自动打码旧行（revealId 单值；隐藏即清除暂存明文）
+    if (state.revealId === it.id) { state.revealId = null; delete accPlain[it.id]; }
+    else state.revealId = it.id;
+    refresh();
+  }
+  /* 成员筛选片（账号分类专用；「全部」= null，「＋」新建成员，「通用」= 无归属） */
+  var ACC_ADD_CHIP = '<button class="role-chip role-add" data-accaddrole="1">＋ 新增成员</button>';
+  function accRoleBarHtml(list) {
+    var roles = S.roleList().filter(function (r) { return r.on; });
+    var chips = [{ v: null, n: '全部' }];
+    roles.forEach(function (r) { chips.push({ v: r.name, n: r.name }); });
+    var cntAll = 0, cntUni = 0;
+    list.forEach(function (it) {
+      cntAll++;
+      if (!accRoleOf(it)) cntUni++;
+    });
+    var html = '<div class="role-bar" id="accRoleBar">';
+    chips.forEach(function (c) {
+      var cnt = c.v === null ? cntAll : list.filter(function (it) { return accRoleOf(it) === c.v; }).length;
+      html += '<button class="role-chip' + (state.accRole === c.v ? ' on' : '') +
+        '" data-accrole="' + esc(c.v === null ? '__all' : c.v) + '">' + esc(c.n) + '<i>' + cnt + '</i></button>';
+    });
+    if (cntUni) html += '<button class="role-chip' + (state.accRole === '' ? ' on' : '') +
+      '" data-accrole="">通用<i>' + cntUni + '</i></button>';
+    html += ACC_ADD_CHIP + '</div>';
+    return html;
+  }
+  function accListHtml() {
+    var q = state.search.trim().toLowerCase();
+    var list = S.live().filter(function (it) { return it.key === 'account'; }).filter(function (it) { return accMatches(it, q); });
+    var html = accRoleBarHtml(list);
+    if (!list.length) {
+      html += '<div class="empty-tip"><div class="empty-art">🔐</div>' +
+        (S.live().some(function (it) { return it.key === 'account'; })
+          ? '没有符合条件的账号记录'
+          : '还没有账号记录<br>点右下角「＋ 添加」开始') + '</div>';
+      return html;
+    }
+    list.sort(function (a, b) {
+      if (isFav(a) !== isFav(b)) return isFav(a) ? -1 : 1; // 常用置顶
+      return b.updatedAt - a.updatedAt;
+    });
+    if (state.accRole === null) {
+      // 「全部」视图：按成员分组（启用成员 → 通用兜底）
+      var roles = S.roleList().filter(function (r) { return r.on; }).map(function (r) { return r.name; });
+      roles.concat(['']).forEach(function (role) {
+        var sub = list.filter(function (it) { return accRoleOf(it) === role; });
+        if (!sub.length) return;
+        html += '<div class="group-h"><span>' + esc(role || '通用') + '</span><i>' + sub.length + '</i></div>';
+        sub.forEach(function (it) { html += accCardHtml(it, q); });
+      });
+    } else {
+      list.forEach(function (it) { html += accCardHtml(it, q); });
+    }
+    return html;
+  }
+  /* 新增成员弹层（账号筛选片「＋」，与旧账号管家同款） */
+  function openAccRoleSheet() {
+    openSheet(
+      '<div class="f-row"><label class="f-label">新增成员</label>' +
+      '<input id="ar_name" maxlength="10" placeholder="比如：我、老婆、儿子、爸爸（10 字以内）"></div>' +
+      '<div class="sheet-actions"><button class="btn" id="ar_cancel">取消</button>' +
+      '<button class="btn primary" id="ar_save">保存</button></div>'
+    );
+    $('ar_cancel').addEventListener('click', closeSheet);
+    $('ar_save').addEventListener('click', function () {
+      var name = $('ar_name').value.trim();
+      if (!name) { toast('请输入成员名称'); return; }
+      if (S.roleAdd(name) === null) { toast('该成员已存在'); return; }
+      closeSheet();
+      state.accRole = name; // 保存后自动切到新成员筛选
+      refresh();
+      toast('已新增成员「' + name + '」');
+    });
+    setTimeout(function () { var el = $('ar_name'); if (el) el.focus(); }, 60);
+  }
+  /* 表单保存前的加密写路径（账号表单用；与通用表单 openForm 同一套规则） */
+  function accSubmitPatch(patch, done) {
+    if (privOn() && patch.ext && patch.ext.account) {
+      var SF = P.SENSITIVE_FIELDS;
+      if (!privUn()) {
+        var orig = state.editId && S.item(state.editId) ? (S.item(state.editId).ext.account || {}) : {};
+        for (var si = 0; si < SF.length; si++) {
+          var fName = SF[si], fVal = patch.ext.account[fName], oVal = orig[fName];
+          if (fVal && !isEncStr(fVal)) { toast('已锁定：请先解锁再录入敏感内容'); return; }
+          if (!fVal && isEncStr(oVal)) patch.ext.account[fName] = oVal; // 未改动：保留原密文
+        }
+      }
+      $('af_save').disabled = true;
+      P.encryptPatch(patch).then(function (enc) { done(enc); }).catch(function () {
+        $('af_save').disabled = false;
+        toast('加密失败，未保存');
+      });
+      return;
+    }
+    done(patch);
+  }
+  /* 账号新增/编辑表单（旧账号管家 sheetForm 平移；字段顺序与层级一致） */
+  function openAccountForm(id) {
+    state.editId = id || null;
+    var it = id ? S.item(id) : null;
+    var a = (it && it.ext && it.ext.account) || {};
+    var roles = S.roleList().filter(function (r) { return r.on; });
+    var ae = isEncStr(a.account), pe = isEncStr(a.password), he = isEncStr(a.hint), fe = isEncStr(a.mfa);
+    var lockPh = '🔒 已加密（解锁后可编辑）';
+    var html = '<div class="f-row"><label class="f-label">名称 *</label>' +
+      '<input id="af_title" value="' + esc(it ? it.name : '') + '" maxlength="60" placeholder="例如：宽带账号、路由器后台"></div>';
+    html += '<div class="f-row"><label class="f-label">所属成员</label><select id="af_role"><option value="">通用</option>' +
+      roles.map(function (r) { return '<option' + (it && it.member === r.name ? ' selected' : '') + '>' + esc(r.name) + '</option>'; }).join('') +
+      '</select></div>';
+    html += '<div class="f-row"><label class="f-label">账号 / 手机号 / 邮箱</label>' +
+      '<input id="af_acct" maxlength="60" autocomplete="off" value="' + (ae ? '' : esc(a.account || '')) + '"' + (ae ? ' placeholder="' + lockPh + '"' : '') + '></div>';
+    html += '<div class="f-row"><div class="f-label-row"><label class="f-label">密码</label>' +
+      '<button type="button" id="af_gen" class="gen-btn">🎲 生成密码</button></div>' +
+      '<div class="pw-wrap"><input id="af_pw" type="password" maxlength="60" autocomplete="new-password" value="' + (pe ? '' : esc(a.password || '')) + '"' + (pe ? ' placeholder="' + lockPh + '"' : '') + '>' +
+      '<button type="button" class="pw-eye" id="af_eye" title="显示/隐藏">👁</button></div></div>';
+    html += '<div class="f-row"><label class="f-label">网址（可选）</label>' +
+      '<input id="af_url" maxlength="120" inputmode="url" placeholder="https://" value="' + esc(a.url || '') + '"></div>';
+    html += '<div class="f-row"><label class="f-label">密码提示（可选）</label>' +
+      '<input id="af_hint" maxlength="60" value="' + (he ? '' : esc(a.hint || '')) + '"' + (he ? ' placeholder="' + lockPh + '"' : '') + '></div>';
+    html += '<div class="f-row"><label class="f-label">二次验证方式（可选）</label>' +
+      '<input id="af_mfa" maxlength="40" placeholder="' + (fe ? lockPh : '如：手机验证码 / Authenticator') + '" value="' + (fe ? '' : esc(a.mfa || '')) + '"></div>';
+    html += '<div class="f-row"><label class="f-label">备注（可选）</label>' +
+      '<textarea id="af_note" maxlength="500" placeholder="办理渠道、续费日期、客服电话…">' + esc(it ? it.note : '') + '</textarea></div>';
+    html += '<div class="sheet-actions">' +
+      (it ? '<button class="btn danger" id="af_del">删除</button>' : '') +
+      '<button class="btn primary" id="af_save">' + (it ? '保存' : '添加') + '</button></div>';
+    openSheet(html);
+
+    var pwShown = false;
+    $('af_eye').addEventListener('click', function () {
+      pwShown = !pwShown;
+      $('af_pw').setAttribute('type', pwShown ? 'text' : 'password');
+      this.textContent = pwShown ? '🙈' : '👁';
+    });
+    $('af_gen').addEventListener('click', function () {
+      pwShown = true;
+      $('af_pw').setAttribute('type', 'text');
+      $('af_eye').textContent = '🙈';
+      $('af_pw').value = genPassword();
+      toast('已生成 12 位密码');
+    });
+    /* 已解锁 → 密文字段解密回填表单 */
+    if (it && privUn() && itemHasEnc(it)) {
+      P.decryptItem(it).then(function (vals) {
+        if (!vals) return;
+        if (vals.account !== undefined && $('af_acct')) $('af_acct').value = vals.account;
+        if (vals.password !== undefined && $('af_pw')) $('af_pw').value = vals.password;
+        if (vals.hint !== undefined && $('af_hint')) $('af_hint').value = vals.hint;
+        if (vals.mfa !== undefined && $('af_mfa')) $('af_mfa').value = vals.mfa;
+      });
+    }
+    if (it) {
+      $('af_del').addEventListener('click', function () {
+        confirmDo('删除账号', '将删除「' + it.name + '」并同步到其他设备，确定？', true, function () {
+          if (state.revealId === it.id) { state.revealId = null; delete accPlain[it.id]; }
+          S.itemRemove(it.id);
+          closeSheet();
+          toast('已删除');
+        });
+      });
+    }
+    $('af_save').addEventListener('click', function () {
+      var title = $('af_title').value.trim();
+      if (!title) { toast('请输入名称'); return; }
+      var member = $('af_role').value;
+      /* ext 整体替换前保留其他子对象；relatedId 未在表单出现 → 原值保留 */
+      var extNew = {};
+      if (it && it.ext) for (var ek in it.ext) extNew[ek] = it.ext[ek];
+      extNew.account = {
+        account: $('af_acct').value.trim(),
+        password: $('af_pw').value,
+        url: $('af_url').value.trim(),
+        role: member,
+        hint: $('af_hint').value.trim(),
+        mfa: $('af_mfa').value.trim(),
+        relatedId: a.relatedId || ''
+      };
+      var patch = {
+        name: title,
+        member: member,
+        note: $('af_note').value.trim(),
+        ext: extNew
+      };
+      accSubmitPatch(patch, function (pp) {
+        if (state.editId) S.itemUpdate(state.editId, pp);
+        else S.itemAdd(pp);
+        closeSheet();
+        toast(state.editId ? '已保存' : '已添加');
+      });
+    });
+    setTimeout(function () { var el = $('af_title'); if (el) el.focus(); }, 60);
+  }
+
   /* ---------- 隐私加密（核心在 js/priv.js，暴露 window.BLP） ----------
    * 敏感字段 = 「账号密码」分类记录的 ext.account.{account,password,hint,mfa}。
    * 启用加密后：store/同步/备份里都是 'enc:v1:' 密文；未解锁时界面显示 🔒 已加密。
@@ -71,8 +434,12 @@
     cat: '', member: '', status: 'todo', search: '', searchOpen: false,
     sort: 'due',            // due=到期优先 updated=最近更新 name=名称
     batch: false, selected: {},
-    detailId: '', editId: null, mgCatId: null, editRoleId: null
+    detailId: '', editId: null, mgCatId: null, editRoleId: null,
+    /* 账号密码分类（旧账号管家 UI 平移）：accRole null=全部 / ''=通用 / 成员名；
+     * revealId 单值打码行；accPlain 暂存已解密明文（隐藏即清除） */
+    accRole: null, revealId: null
   };
+  var accPlain = {};
   var SORTS = [['due', '到期优先'], ['updated', '最近更新'], ['name', '名称']];
 
   /* ---------- 顶部栏 ---------- */
@@ -109,12 +476,30 @@
     }
     return true;
   }
+  // 药箱过滤：与 matches 相同但不看成员（药品为家庭共享数据，不再按角色区分）
+  function matchesMeds(it) {
+    if (state.status === 'todo' && it.done) return false;
+    if (state.search) {
+      var q = state.search.toLowerCase();
+      var ext = it.ext || {};
+      var hay = (it.name + ' ' + (it.note || '') + ' ' + (it.code || '') + ' ' + (it.batch || '') +
+        ' ' + (it.place || '') + ' ' + it.tags.join(' ') +
+        (ext.medicine ? ' ' + ext.medicine.spec + ' ' + ext.medicine.usage : '')).toLowerCase();
+      if (hay.indexOf(q) < 0) return false;
+    }
+    return true;
+  }
   function sortList(list) {
-    if (state.sort === 'updated') return list.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; });
-    if (state.sort === 'name') return list.slice().sort(function (a, b) { return a.name.localeCompare(b.name); });
-    return S.sorted().filter(function (x) { return list.indexOf(x) >= 0; });
+    if (state.sort === 'updated') return favFirst(list.slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; }));
+    if (state.sort === 'name') return favFirst(list.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }));
+    return favFirst(S.sorted().filter(function (x) { return list.indexOf(x) >= 0; }));
   }
   function catOf(it) { return S.cat(it.catId); }
+  // 「常用」标签 = 旧账号管家 fav 平移（迁移时写入 tags['常用']），列表置顶恢复旧排序习惯
+  function isFav(it) { return !!(it.tags && it.tags.indexOf('常用') >= 0); }
+  function favFirst(arr) {
+    return arr.slice().sort(function (a, b) { return (isFav(b) ? 1 : 0) - (isFav(a) ? 1 : 0); });
+  }
   function daysClass(it) {
     if (it.done) return 'done';
     if (!it.end) return 'forever';
@@ -125,7 +510,7 @@
     var tags = [];
     var c = catOf(it);
     if (c) tags.push('<span class="it-cat" style="background:' + c.color + '22;color:' + c.color + '">' + esc(c.name) + '</span>');
-    if (it.member) tags.push('<span class="it-tag">' + esc(it.member) + '</span>');
+    if (it.member && it.key !== 'medicine') tags.push('<span class="it-tag">' + esc(it.member) + '</span>'); // 药品家庭共享，不再展示成员
     if (it.balance !== null) tags.push('<span class="it-tag balance">余额 ¥' + fmtMoney(it.balance) + '</span>');
     if (it.qty !== null) tags.push('<span class="it-tag">数量 ' + it.qty + '</span>');
     if (it.batch) tags.push('<span class="it-tag">批号 ' + esc(it.batch) + '</span>');
@@ -142,7 +527,7 @@
     return '<div class="item-card' + (it.done ? ' is-done' : '') + (state.selected[it.id] ? ' selected' : '') + '" data-id="' + it.id + '">' +
       '<div class="it-top">' +
       '<span class="it-icon">' + (c ? c.icon : '📦') + '</span>' +
-      '<div class="it-main"><div class="it-name">' + esc(it.name) + '</div>' +
+      '<div class="it-main"><div class="it-name">' + (isFav(it) ? '<span style="color:#E8B93D">★</span> ' : '') + esc(it.name) + '</div>' +
       '<div class="it-sub">' + (it.end ? '到期 ' + it.end : '长期有效') + (it.place ? ' · ' + esc(it.place) : '') + '</div></div>' +
       '<div class="it-right"><div class="it-days ' + cls + '">' +
       (it.done ? '已处理' : it.end ? daysText(left) : '长期') + '</div>' +
@@ -211,15 +596,23 @@
             '<span class="c-name">' + esc(c.name) + '</span>' +
             '<span class="c-n">' + (cc[c.id] || 0) + ' 项</span></button>';
         }).join('') + '</div>';
+    } else if (inAccCat()) {
+      /* 账号密码分类：还原旧账号管家列表（成员筛选片 + 打码卡片），批量/排序/成员条不出现 */
+      if (state.batch) { state.batch = false; state.selected = {}; renderHeader(); }
+      var ca = S.cat(state.cat);
+      html += '<div class="filter-chips"><button data-back="1" class="on">‹ ' + (ca ? esc(ca.name) : '') + '（返回全部）</button></div>' + accListHtml();
+      wrap.innerHTML = html;
+      return;
     } else {
       var c = S.cat(state.cat);
       html += '<div class="filter-chips"><button data-back="1" class="on">‹ ' + (c ? esc(c.name) : '') + '（返回全部）</button></div>';
     }
+    var isMedCat = state.cat && (function () { var cm = S.cat(state.cat); return !!(cm && cm.key === 'medicine'); })();
     html += '<div class="filter-chips status" style="margin-top:10px">' +
       '<button data-sort="1">↕ ' + (SORTS.filter(function (p) { return p[0] === state.sort; })[0] || [''])[1] + '</button>' +
       '<button data-batch="1" class="' + (state.batch ? 'on' : '') + '">☑ 批量</button>' +
-      '</div>' + memberChips();
-    var list = sortList(S.live().filter(matches));
+      '</div>' + (isMedCat ? '' : memberChips()); // 药品家庭共享，不再按成员筛选
+    var list = sortList(S.live().filter(isMedCat ? matchesMeds : matches));
     if (!list.length) {
       html += '<div class="empty-tip"><div class="empty-art">📦</div>' +
         (S.live().length ? '没有符合条件的家当' : '还没有家当记录<br>点右下角「+ 添加」登记第一件') + '</div>';
@@ -229,10 +622,10 @@
     wrap.innerHTML = html;
   }
 
-  /* ---------- 药箱视图 ---------- */
+  /* ---------- 药箱视图（药品分类同源；家庭共享数据，不再按成员区分） ---------- */
   function renderMeds() {
     var wrap = $('medsWrap');
-    var meds = S.meds().filter(matches);
+    var meds = S.meds().filter(matchesMeds);
     var html = '';
     var out = 0, soon = 0;
     S.meds().forEach(function (m) {
@@ -246,7 +639,7 @@
       '<div class="stat-box over"><b>' + out + '</b><span>已过期</span></div>' +
       '<div class="stat-box s7"><b>' + soon + '</b><span>库存为空</span></div>' +
       '<div class="stat-box s30"><b>' + S.meds().filter(function (m) { return !m.done; }).length + '</b><span>在管</span></div>' +
-      '</div>' + memberChips();
+      '</div>';
     if (!meds.length) {
       html += '<div class="empty-tip"><div class="empty-art">💊</div>药箱是空的<br>添加家当时选「药品」分类即可入库</div>';
     } else {
@@ -267,7 +660,7 @@
           '<button class="ms-btn" data-medminus="' + m.id + '">−</button>' +
           '<span class="ms-num' + (stock === 0 ? ' zero' : '') + '">' + stock + '</span>' +
           '<button class="ms-btn" data-medplus="' + m.id + '">＋</button>' +
-          (m.member ? '<span class="it-tag" style="margin-left:auto">' + esc(m.member) + '</span>' : '') +
+          (isFav(m) ? '<span class="it-tag" style="margin-left:auto">⭐ 常用</span>' : '') +
           '</div></div>';
       }).join('');
     }
@@ -303,6 +696,8 @@
         '<span class="mg-ic">👤</span>' +
         '<div class="mg-main"><div class="mg-name">' + esc(r.name) + (r.on ? '' : ' <span class="m-sub">· 已停用</span>') + '</div></div>' +
         '<div class="mg-ops">' +
+        '<button data-roleup="' + r.id + '">↑</button>' +
+        '<button data-roledown="' + r.id + '">↓</button>' +
         '<button data-roleedit="' + r.id + '">✎</button>' +
         '<button data-roledel="' + r.id + '" class="off-op">✕</button>' +
         '</div></div>';
@@ -513,7 +908,7 @@
     var html = '<div class="d-head">' +
       '<span class="it-icon">' + (c ? c.icon : '📦') + '</span>' +
       '<div><div class="d-name">' + esc(it.name) + '</div>' +
-      '<div class="d-sub">' + (c ? esc(c.name) : '未分类') + (it.member ? ' · ' + esc(it.member) : '') + '</div></div>' +
+      '<div class="d-sub">' + (c ? esc(c.name) : '未分类') + (it.member && it.key !== 'medicine' ? ' · ' + esc(it.member) : '') + '</div></div>' +
       '<div class="d-days"><div class="it-days ' + cls + '" style="font-size:15px">' + (it.done ? '已处理' : it.end ? daysText(left) : '长期有效') + '</div></div>' +
       '</div>';
 
@@ -546,7 +941,10 @@
           : '—', false) +
         kv('登录地址', a.url ? '<a href="' + esc(a.url) + '" target="_blank" rel="noopener" style="color:var(--primary)">' + esc(a.url) + '</a>' : '') +
         kv('提示', isEncStr(a.hint) ? '<span id="d_hint">🔒 已加密</span>' : esc(a.hint)) +
-        kv('二次验证', isEncStr(a.mfa) ? '<span id="d_mfa">🔒 已加密</span>' : esc(a.mfa)) + '</div>';
+        kv('二次验证', isEncStr(a.mfa) ? '<span id="d_mfa">🔒 已加密</span>' : esc(a.mfa)) +
+        '<div style="display:flex;gap:8px;margin-top:10px">' +
+        '<button class="btn" id="cpAcct" style="flex:1">📋 复制账号</button>' +
+        '<button class="btn" id="cpPw" style="flex:1">📋 复制密码</button></div></div>';
     }
     if (ext.cert) {
       html += '<div class="d-sec"><div class="d-sec-t">证件信息</div>' +
@@ -574,14 +972,18 @@
         kv('开票日期', esc(ext.ticket.date)) + kv('报销', ext.ticket.reimburse ? '需报销' : '') + '</div>';
     }
 
-    if (it.flows && it.flows.length) {
+    if ((it.flows && it.flows.length) || it.key === 'pay') {
       html += '<div class="d-sec"><div class="d-sec-t">充值 / 消费流水（余额按最后一笔）</div>';
-      it.flows.slice(0, 12).forEach(function (f, i) {
+      (it.flows || []).slice(0, 12).forEach(function (f, i) {
         html += '<div class="flow-row"><span class="f-date">' + esc(f.date) + '</span>' +
           '<span class="f-amt ' + (f.amount >= 0 ? 'pos' : 'neg') + '">' + (f.amount >= 0 ? '+' : '') + fmtMoney(f.amount) + '</span>' +
-          '<span class="f-bal">' + (f.balance !== null ? '余 ' + fmtMoney(f.balance) : '') + '</span></div>';
+          '<span class="f-bal">' + (f.balance !== null ? '余 ' + fmtMoney(f.balance) : '') + '</span>' +
+          '<button class="mini-btn" data-flowdel="' + i + '" style="margin-left:auto;padding:2px 8px">✕</button></div>';
       });
-      html += '</div>';
+      if (!(it.flows && it.flows.length)) {
+        html += '<div class="kv"><span class="k">提示</span><span class="v">暂无流水，点下方「记一笔」开始</span></div>';
+      }
+      html += '<button class="btn" id="flowAdd" style="margin-top:10px">＋ 记一笔</button></div>';
     }
 
     html += '<div class="d-sec"><div class="d-sec-t">附件（' + (it.files ? it.files.length : 0) + '）原样保存不压缩</div>' +
@@ -620,6 +1022,29 @@
       t.textContent = showing ? '••••••' : t.getAttribute('data-pw');
       this.textContent = showing ? '显示' : '隐藏';
     });
+    // 复制账号 / 复制密码（旧账号管家核心交互平移；密文未解锁时提示先解锁，绝不复制密文）
+    var cpA = $('cpAcct');
+    if (cpA) cpA.addEventListener('click', function () {
+      if (isEncStr(a.account)) { toast('已加密，请先解锁'); return; }
+      copyText(a.account, '账号已复制');
+    });
+    var cpP = $('cpPw');
+    if (cpP) cpP.addEventListener('click', function () {
+      var t = $('pwText');
+      var pw = t ? (t.getAttribute('data-pw') || '') : a.password;
+      if (!pw) { toast('已加密，请先解锁'); return; }
+      copyText(pw, '密码已复制');
+    });
+    // 流水维护（旧到期管家会员卡流水能力平移：删除 + 记一笔）
+    $('sheetBody').querySelectorAll('[data-flowdel]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        S.removeFlow(it.id, +btn.getAttribute('data-flowdel'));
+        var cur = S.item(it.id);
+        if (cur) openDetail(cur.id); else closeSheet();
+      });
+    });
+    var flowBtn = $('flowAdd');
+    if (flowBtn) flowBtn.addEventListener('click', function () { openFlowForm(it.id); });
     $('dEdit').addEventListener('click', function () { closeSheet(); openForm(it.id); });
     $('dRenew').addEventListener('click', function () { openRenew(it); });
     $('dForever').addEventListener('click', function () {
@@ -678,6 +1103,29 @@
     }).catch(function () { toast('文件缺失'); });
   }
 
+  /* 流水记一笔（充值/消费，正负金额；余额选填=覆盖当前余额） */
+  function openFlowForm(id) {
+    var html = '<div class="f-grid3">' +
+      '<div class="f-row"><label class="f-label">日期</label><input id="fl_d" type="date" value="' + S.todayStr() + '"></div>' +
+      '<div class="f-row"><label class="f-label">变动（+充 / −消）</label><input id="fl_a" type="number" step="0.01" placeholder="如 -12.5"></div>' +
+      '<div class="f-row"><label class="f-label">余额（选填）</label><input id="fl_b" type="number" step="0.01"></div></div>' +
+      '<div class="sheet-actions"><button class="btn" id="fl_cancel">取消</button>' +
+      '<button class="btn primary" id="fl_ok">记一笔</button></div>';
+    openSheet(html);
+    $('fl_cancel').addEventListener('click', function () {
+      var cur = S.item(id);
+      if (cur) openDetail(id); else closeSheet();
+    });
+    $('fl_ok').addEventListener('click', function () {
+      var amt = parseFloat($('fl_a').value);
+      if (isNaN(amt)) { toast('请输入变动金额（充值正数 / 消费负数）'); return; }
+      var bal = $('fl_b').value === '' ? null : Math.max(0, Math.round(parseFloat($('fl_b').value) * 100) / 100);
+      S.addFlow(id, $('fl_d').value, Math.round(amt * 100) / 100, bal);
+      toast('已记录');
+      openDetail(id);
+    });
+  }
+
   /* ---------- 添加/编辑表单 ---------- */
   function extFormHTML(key, ext) {
     ext = ext || {};
@@ -691,7 +1139,9 @@
       var ae = isEncStr(a.account), pe = isEncStr(a.password), he = isEncStr(a.hint), fe = isEncStr(a.mfa);
       var lockPh = '🔒 已加密（解锁后可编辑）';
       h += fr('账号', '<input id="f_acct" value="' + (ae ? '' : esc(a.account || '')) + '" maxlength="60" autocomplete="off"' + (ae ? ' placeholder="' + lockPh + '"' : '') + '>');
-      h += fr('密码', '<input id="f_pw" type="password" value="' + (pe ? '' : esc(a.password || '')) + '" maxlength="60" autocomplete="new-password"' + (pe ? ' placeholder="' + lockPh + '"' : '') + '>');
+      h += fr('密码', '<div style="display:flex;gap:8px">' +
+        '<input id="f_pw" type="password" value="' + (pe ? '' : esc(a.password || '')) + '" maxlength="60" autocomplete="new-password" style="flex:1;min-width:0"' + (pe ? ' placeholder="' + lockPh + '"' : '') + '>' +
+        '<button type="button" id="f_pwgen" style="padding:6px 14px;border:0;border-radius:999px;font-size:12px;background:var(--primary-soft,#e8ecff);color:var(--primary,#4c6fff);white-space:nowrap">随机</button></div>');
       h += fr('登录地址', '<input id="f_url" value="' + esc(a.url || '') + '" maxlength="120" placeholder="https://…">');
       h += fr('密码提示', '<input id="f_hint" value="' + (he ? '' : esc(a.hint || '')) + '" maxlength="60"' + (he ? ' placeholder="' + lockPh + '"' : '') + '>');
       h += fr('二次验证方式', '<input id="f_mfa" value="' + (fe ? '' : esc(a.mfa || '')) + '" maxlength="40" placeholder="' + (fe ? lockPh : '如：手机验证码 / Authenticator') + '">');
@@ -752,6 +1202,11 @@
   }
 
   function openForm(id) {
+    /* 账号密码分类：还原旧账号管家表单（字段层级/交互一致），详情页编辑也走这里 */
+    var probe = id ? S.item(id) : null;
+    var probeKey = probe ? probe.key
+      : (state.cat && S.cat(state.cat) ? S.cat(state.cat).key : 'other');
+    if (probeKey === 'account') { openAccountForm(id); return; }
     state.editId = id || null;
     var it = id ? S.item(id) : null;
     var cats = S.activeCats();
@@ -765,17 +1220,35 @@
 
     var html = '<div class="f-row"><label class="f-label">名称 *</label>' +
       '<input id="f_name" value="' + esc(it ? it.name : '') + '" maxlength="60" placeholder="如：身份证（朱将）/ 人保车险保单"></div>';
-    html += '<div class="f-grid"><div class="f-row"><label class="f-label">分类</label>' +
-      '<select id="f_cat">' + cats.map(function (c) {
-        return '<option value="' + c.id + '"' + (c.id === catId ? ' selected' : '') + '>' + c.icon + ' ' + esc(c.name) + '</option>';
-      }).join('') + '</select></div>' +
-      '<div class="f-row"><label class="f-label">所属成员</label><select id="f_member"><option value="">不指定</option>' +
-      roles.map(function (r) { return '<option' + (it && it.member === r.name ? ' selected' : '') + '>' + esc(r.name) + '</option>'; }).join('') +
-      '</select></div></div>';
+    /* 药品为家庭共享数据：不显示所属成员选择（历史 member 保留不清空；编辑时原值原样保留） */
+    if (key === 'medicine') {
+      html += '<div class="f-row"><label class="f-label">分类</label>' +
+        '<select id="f_cat">' + cats.map(function (c) {
+          return '<option value="' + c.id + '"' + (c.id === catId ? ' selected' : '') + '>' + c.icon + ' ' + esc(c.name) + '</option>';
+        }).join('') + '</select></div>';
+    } else {
+      html += '<div class="f-grid"><div class="f-row"><label class="f-label">分类</label>' +
+        '<select id="f_cat">' + cats.map(function (c) {
+          return '<option value="' + c.id + '"' + (c.id === catId ? ' selected' : '') + '>' + c.icon + ' ' + esc(c.name) + '</option>';
+        }).join('') + '</select></div>' +
+        '<div class="f-row"><label class="f-label">所属成员</label><select id="f_member"><option value="">不指定</option>' +
+        roles.map(function (r) { return '<option' + (it && it.member === r.name ? ' selected' : '') + '>' + esc(r.name) + '</option>'; }).join('') +
+        '</select></div></div>';
+    }
     html += '<div class="f-grid"><div class="f-row"><label class="f-label">编号</label>' +
       '<input id="f_code" value="' + esc(it ? it.code : '') + '" maxlength="60"></div>' +
       '<div class="f-row"><label class="f-label">存放位置</label>' +
       '<input id="f_place" value="' + esc(it ? it.place : '') + '" maxlength="60" placeholder="如 书房保险柜"></div></div>';
+    /* 数量 / 批号 / 余额维护入口（旧到期管家能力平移：会员卡余额、药品批号、数量；
+     * 账号密码类无此需求，隐藏以保持表单紧凑） */
+    if (key !== 'account') {
+      html += '<div class="f-grid3"><div class="f-row"><label class="f-label">数量</label>' +
+        '<input id="f_qty" type="number" min="0" step="1" value="' + (it && it.qty !== null && it.qty !== undefined ? it.qty : '') + '"></div>' +
+        '<div class="f-row"><label class="f-label">批号</label>' +
+        '<input id="f_batch" value="' + esc(it ? it.batch : '') + '" maxlength="40" placeholder="药品/食品批号"></div>' +
+        '<div class="f-row"><label class="f-label">' + (key === 'pay' ? '余额（元）' : '余额') + '</label>' +
+        '<input id="f_balance" type="number" min="0" step="0.01" value="' + (it && it.balance !== null && it.balance !== undefined ? it.balance : '') + '" placeholder="会员卡/银行卡余额"></div></div>';
+    }
 
     html += '<div class="f-row"><label class="f-label">到期方式</label><div class="seg" id="f_modeSeg">' +
       [['end', '固定到期日'], ['dur', '起始+时长'], ['none', '长期有效']].map(function (p) {
@@ -820,6 +1293,12 @@
       var c = S.cat(this.value);
       $('f_extWrap').innerHTML = extFormHTML(c ? c.key : 'other', {});
     });
+    // 密码随机生成器（12 位，旧账号管家同规格）
+    var pwgen = $('f_pwgen');
+    if (pwgen) pwgen.addEventListener('click', function () {
+      var pw = $('f_pw');
+      if (pw) pw.value = genPassword();
+    });
     /* 隐私加密：已解锁时把密文解密回填到表单（仅回填解密成功的字段） */
     if (it && privUn() && itemHasEnc(it)) {
       P.decryptItem(it).then(function (vals) {
@@ -838,12 +1317,17 @@
       var c = S.cat(cid);
       var patch = {
         name: name, catId: cid, key: c ? c.key : 'other',
-        member: $('f_member').value, code: $('f_code').value.trim(), place: $('f_place').value.trim(),
+        code: $('f_code').value.trim(), place: $('f_place').value.trim(),
         remindDays: +$('f_remind').value || 0,
+        qty: key === 'account' || !$('f_qty') || $('f_qty').value === '' ? null : +$('f_qty').value,
+        batch: key === 'account' || !$('f_batch') ? '' : $('f_batch').value.trim(),
+        balance: key === 'account' || !$('f_balance') || $('f_balance').value === '' ? null : +$('f_balance').value,
         tags: $('f_tags').value.split(/[,，]/).map(function (t) { return t.trim(); }).filter(Boolean),
         note: $('f_note').value.trim(),
         ext: readExtForm(c ? c.key : 'other')
       };
+      /* 药品不写 member：patch 不带该键 → 编辑保留原值，新增落默认 ''（家庭共享，历史值不清空） */
+      if (!c || c.key !== 'medicine') patch.member = $('f_member') ? $('f_member').value : '';
       if (curMode === 'end') {
         patch.mode = 'end'; patch.end = $('f_end').value; patch.start = ''; patch.durN = 0;
       } else if (curMode === 'dur') {
@@ -1045,6 +1529,7 @@
   /* ---------- 视图切换 ---------- */
   function switchTab(tab) {
     state.tab = tab;
+    if (tab === 'meds') state.member = ''; // 药箱家庭共享：进入时清掉遗留成员筛选
     ['due', 'all', 'meds', 'me'].forEach(function (t) {
       $('tab-' + t).classList.toggle('on', t === tab);
       $('view-' + t).classList.toggle('active', t === tab);
@@ -1056,6 +1541,7 @@
   function refresh() {
     renderHeader();
     if (window.BL.syncCalendar) window.BL.syncCalendar(); // 到期事项 → 日历对账（签名去重，无变化零开销）
+    if (window.XJWidget) window.XJWidget.push(); // 数据/视图变化 → 同步刷新桌面小组件（同一 JSON 数据源）
     if (state.tab === 'due') renderDue();
     else if (state.tab === 'all') renderAll();
     else if (state.tab === 'meds') renderMeds();
@@ -1099,6 +1585,38 @@
       if (medMinus) { S.medAdjust(medMinus.getAttribute('data-medminus'), -1); return; }
       var medPlus = t.closest('[data-medplus]');
       if (medPlus) { S.medAdjust(medPlus.getAttribute('data-medplus'), 1); return; }
+      /* 账号密码分类（旧账号管家交互平移）：星标置顶 / 眼睛显隐 / 复制 / 成员筛选片 */
+      var accFav = t.closest('[data-accfav]');
+      if (accFav) {
+        var itF = S.item(accFav.getAttribute('data-accfav'));
+        if (itF) accToggleFav(itF);
+        return;
+      }
+      var accEye = t.closest('[data-acceye]');
+      if (accEye) {
+        var itE = S.item(accEye.getAttribute('data-acceye'));
+        if (itE) accDoEye(itE);
+        return;
+      }
+      var accCopy = t.closest('[data-acccopy]');
+      if (accCopy) {
+        var itC = S.item(accCopy.getAttribute('data-acccopy'));
+        if (itC) accDoCopy(itC, accCopy.getAttribute('data-ct') || 'all');
+        return;
+      }
+      var accChip = t.closest('[data-accrole]');
+      if (accChip) {
+        var av = accChip.getAttribute('data-accrole');
+        state.accRole = (av === '__all') ? null : av;
+        refresh(); return;
+      }
+      if (t.closest('[data-accaddrole]')) { openAccRoleSheet(); return; }
+      var accCard = t.closest('.acc-card');
+      if (accCard && accCard.getAttribute('data-aid')) {
+        var itA = S.item(accCard.getAttribute('data-aid'));
+        if (itA) openAccountForm(itA.id); // 点卡片其他区域 = 编辑（旧账号管家习惯）
+        return;
+      }
       var memChip = t.closest('#memberChips button');
       if (memChip) { state.member = memChip.getAttribute('data-m') || ''; refresh(); return; }
       var stChip = t.closest('#dueStatus button');
@@ -1117,7 +1635,12 @@
       var backBtn = t.closest('[data-back]');
       if (backBtn) { state.cat = ''; refresh(); return; }
       var catBtn = t.closest('[data-c]');
-      if (catBtn) { state.cat = catBtn.getAttribute('data-c'); state.batch = false; state.selected = {}; refresh(); return; }
+      if (catBtn) {
+        state.cat = catBtn.getAttribute('data-c');
+        state.accRole = null; // 进入分类重置账号成员片
+        state.batch = false; state.selected = {};
+        refresh(); return;
+      }
       var card = t.closest('.item-card');
       if (card && card.getAttribute('data-id')) {
         var id = card.getAttribute('data-id');
@@ -1153,6 +1676,10 @@
       });
       return;
     }
+    var roleUp = t.closest('[data-roleup]');
+    if (roleUp) { S.roleMove(roleUp.getAttribute('data-roleup'), -1); return; }
+    var roleDown = t.closest('[data-roledown]');
+    if (roleDown) { S.roleMove(roleDown.getAttribute('data-roledown'), 1); return; }
     var roleEdit = t.closest('[data-roleedit]');
     if (roleEdit) { openRoleForm(roleEdit.getAttribute('data-roleedit')); return; }
     var roleDel = t.closest('[data-roledel]');
@@ -1226,7 +1753,25 @@
     }
     if (F && hosted) F.uploadSoon();
     if (window.BL.syncCalendar) window.BL.syncCalendar(); // 启动即对账一次（迁移/远端合并后的存量）
-    switchTab('due');
+    applyDeepLink();
+    switchTab(state.tab);
+  }
+
+  /* 深链（桌面小组件/主页跳转）：?cat=<分类id|key> → 家当视图定位分类；?open=<记录id> → 自动打开详情 */
+  function applyDeepLink() {
+    if (location.search.indexOf('=') < 0) return;
+    try {
+      var qs = new URLSearchParams(location.search);
+      var cat = qs.get('cat'), openId = qs.get('open');
+      if (cat) {
+        var c = S.cat(cat) || S.catByKey(cat);
+        if (c) { state.cat = c.id; state.tab = 'all'; }
+      }
+      if (openId) {
+        var target = S.item(openId);
+        if (target && !target.del) setTimeout(function () { openDetail(openId); }, 350);
+      }
+    } catch (e) { /* 参数异常忽略 */ }
   }
   boot();
 })();

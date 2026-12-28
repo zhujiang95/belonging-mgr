@@ -17,7 +17,7 @@
  * 删除：逻辑删除（del/delTs），合并时删除态胜出，防多端"复活"。
  */
 window.BL = window.BL || {};
-window.BL.version = '1.1.0';
+window.BL.version = '1.3.0';
 
 (function () {
   'use strict';
@@ -418,11 +418,14 @@ window.BL.version = '1.1.0';
   };
 
   /* ---------- 角色 CRUD ---------- */
+  // 药品为家庭共享数据：member 视为历史遗留，不参与角色体系（自动补片/占用检查均跳过）
+  function isMedItem(it) { return (it.key || catKeyOf(it.catId)) === 'medicine'; }
   store.roleList = function () {
-    // 自建角色 ∪ 记录里出现过的成员（跨端自动补片）
+    // 自建角色 ∪ 记录里出现过的成员（跨端自动补片；药品记录不补片）
     var out = store.roles.slice().sort(function (a, b) { return a.sort - b.sort || 0; });
     var names = out.map(function (r) { return r.name; });
     store.items.forEach(function (it) {
+      if (it.del || isMedItem(it)) return;
       var v = String(it.member || '').trim();
       if (v && names.indexOf(v) < 0) {
         var r = normRole({ id: newId('r'), name: v, on: 1, sort: 99 });
@@ -450,11 +453,21 @@ window.BL.version = '1.1.0';
     r.sort = patch.sort !== undefined ? Math.round(+patch.sort || r.sort) : r.sort;
     bump('roles');
   };
-  // 删除角色：关联检查 — 该成员名下仍有家当记录时禁止删除（返回 false）
+  // 角色排序（上下移交换 sort，与分类 catMove 同款交互；roleUpdate 本就支持 sort，此前缺 UI 入口）
+  store.roleMove = function (id, dir) {
+    var list = store.roles.slice().sort(function (a, b) { return a.sort - b.sort; });
+    var i = -1, k;
+    for (k = 0; k < list.length; k++) { if (list[k].id === id) { i = k; break; } }
+    var j = i + dir;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    var tmp = list[i].sort; list[i].sort = list[j].sort; list[j].sort = tmp;
+    bump('roles');
+  };
+  // 删除角色：关联检查 — 该成员名下仍有家当记录时禁止删除（返回 false；药品不算占用）
   store.roleRemove = function (id) {
     var r = store.roles.find(function (x) { return x.id === id; });
     if (!r) return false;
-    var used = store.items.some(function (it) { return !it.del && it.member === r.name; });
+    var used = store.items.some(function (it) { return !it.del && !isMedItem(it) && it.member === r.name; });
     if (used) return false;
     store.roles = store.roles.filter(function (x) { return x.id !== id; });
     bump('roles');
@@ -533,6 +546,14 @@ window.BL.version = '1.1.0';
     it.updatedAt = Date.now();
     bump('items');
   };
+  /* 删除第 idx 笔流水（详情弹层「流水维护」入口，idx 为 flows 数组下标） */
+  store.removeFlow = function (id, idx) {
+    var it = store.item(id);
+    if (!it || idx < 0 || idx >= it.flows.length) return;
+    it.flows.splice(idx, 1);
+    it.updatedAt = Date.now();
+    bump('items');
+  };
   /* 药品库存扣减/回补（药箱视图用，ext.medicine.stock） */
   function medStock(it) {
     return it.ext && it.ext.medicine ? it.ext.medicine.stock : null;
@@ -573,12 +594,13 @@ window.BL.version = '1.1.0';
   store.byUpdated = function () {
     return store.live().slice().sort(function (a, b) { return b.updatedAt - a.updatedAt; });
   };
-  // 主页角标：未处理 且 已过期或 7 天内到期
+  // 主页角标：未处理 且 已过期或 提醒线内到期。提醒线 = 记录自身 remindDays（0 = 缺省 7 天），
+  // 「提前 N 天提醒」自此真实生效（旧版固定 7 天，表单里选的 remindDays 不参与计算）。
   store.badgeCount = function () {
     var n = 0;
     store.live().forEach(function (it) {
       if (it.done || !it.end) return;
-      if (store.daysLeft(it) <= 7) n++;
+      if (store.daysLeft(it) <= (it.remindDays > 0 ? it.remindDays : 7)) n++;
     });
     return n;
   };
