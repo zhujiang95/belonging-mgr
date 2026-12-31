@@ -554,7 +554,9 @@ window.BL.version = '1.6.1';
     var n = 0;
     store.live().forEach(function (it) {
       if (it.done || !it.end) return;
-      if (store.daysLeft(it) <= (it.remindDays > 0 ? it.remindDays : 7)) n++;
+      var dl = store.daysLeft(it);
+      // remindDays=0 表示不提前提醒，仅到期当天/已过期计入（2026-12-31 修复·复测 C2，与小组件同口径）
+      if (it.remindDays > 0 ? dl <= it.remindDays : (it.remindDays === 0 ? dl <= 0 : dl <= 7)) n++;
     });
     return n;
   };
