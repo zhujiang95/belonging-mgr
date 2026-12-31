@@ -18,7 +18,7 @@
  * 删除：逻辑删除（del/delTs），合并时删除态胜出，防多端"复活"。
  */
 window.BL = window.BL || {};
-window.BL.version = '1.6.0';
+window.BL.version = '1.6.1';
 
 (function () {
   'use strict';
@@ -74,7 +74,8 @@ window.BL.version = '1.6.0';
       Math.random().toString(36).slice(2, 6);
   }
   function newId(p) {
-    return (p || 'b') + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+    // 随机段 1e12（≈base36 6-7 位）：多端同毫秒新建时旧 1e6 段碰撞概率偏高，id 撞车会被并集合并吞记录
+    return (p || 'b') + Date.now().toString(36) + Math.floor(Math.random() * 1e12).toString(36);
   }
   function deviceId() {
     try {
@@ -655,8 +656,17 @@ window.BL.version = '1.6.0';
     var info = { ts: now, exp: added.exp, av: added.av, cats: cats,
       src: { exp: Array.isArray(srcExp) ? srcExp.length : 0, av: Array.isArray(srcAv) ? srcAv.length : 0 } };
     try { localStorage.setItem(KEY_MIG, JSON.stringify(info)); } catch (e) { /* 忽略 */ }
+    privacyFollowup(); // 加密启用时对刚迁移进来的明文账号密码立即补加密
     return { ok: true, info: info };
   };
+
+  /* 加密联动（2026-12-31 体检）：迁移/导入的账号密码以明文入库；加密已启用且已解锁时
+   * 立即批量补加密（BLP.migrateAll 幂等），锁定时补不了——加密面板有「存量迁移」入口可手动补 */
+  function privacyFollowup() {
+    var p = window.BLP;
+    if (!p || !p.enabled || !p.enabled()) return;
+    if (p.unlocked && p.unlocked()) p.migrateAll().catch(function () { /* 失败静默 */ });
+  }
 
   /* ---------- 备份 / 导入 ---------- */
   store.exportJSON = function () {
@@ -689,6 +699,7 @@ window.BL.version = '1.6.0';
       bump('items');
     }
     store.normalizeMembers(); // 导入完成后统一归一（角色导入/合并也可能补齐名称引用的解析目标）
+    privacyFollowup(); // 加密启用时对刚导入的明文账号密码立即补加密
     return true;
   };
   store.clearAll = function () {

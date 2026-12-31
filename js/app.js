@@ -28,6 +28,14 @@
     return '剩 ' + (left / 365).toFixed(1) + ' 年';
   }
   var toastTimer = null;
+  /* 登录地址只允许 http(s)：esc 不校验协议，javascript: 等伪协议链接（可经同步来自其他设备）
+   * 渲染成 <a> 后点击即执行脚本 → 非法协议只输出纯文本 */
+  function safeUrlHtml(u) {
+    u = String(u || '').trim();
+    if (!/^https?:\/\//i.test(u)) return esc(u);
+    return '<a href="' + esc(u) + '" target="_blank" rel="noopener" style="color:var(--primary)">' + esc(u) + '</a>';
+  }
+
   function toast(msg) {
     var el = $('toast');
     el.textContent = msg;
@@ -491,8 +499,12 @@
   /* ---------- 通用列表渲染 ---------- */
   function matches(it) {
     if (state.cat && it.catId !== state.cat) return false;
-    if (state.member === '__undef') return !!it.member && isUndefKey(roleKeyOf(it.member));
-    if (state.member && roleKeyOf(it.member) !== state.member) return false;
+    if (state.member === '__undef') {
+      // 「未定义」片只决定成员维度，不得绕过状态/搜索等其他条件（原实现提前 return 放进了已处理记录）
+      if (!(it.member && isUndefKey(roleKeyOf(it.member)))) return false;
+    } else if (state.member && roleKeyOf(it.member) !== state.member) {
+      return false;
+    }
     if (state.status === 'todo' && it.done) return false;
     if (state.status === 'done' && !it.done) return false;
     if (state.search) {
@@ -983,7 +995,7 @@
             ? '🔒 已加密'
             : '<span id="pwText" data-pw="' + (pwEnc ? '' : esc(a.password)) + '">••••••</span> <button class="mini-btn" id="pwToggle" style="padding:3px 10px;border-radius:999px;font-size:11px;background:var(--primary-soft);color:var(--primary)">显示</button>')
           : '—', false) +
-        kv('登录地址', a.url ? '<a href="' + esc(a.url) + '" target="_blank" rel="noopener" style="color:var(--primary)">' + esc(a.url) + '</a>' : '') +
+        kv('登录地址', a.url ? safeUrlHtml(a.url) : '') +
         kv('提示', isEncStr(a.hint) ? '<span id="d_hint">🔒 已加密</span>' : esc(a.hint)) +
         kv('二次验证', isEncStr(a.mfa) ? '<span id="d_mfa">🔒 已加密</span>' : esc(a.mfa)) +
         '<div style="display:flex;gap:8px;margin-top:10px">' +
@@ -1164,10 +1176,17 @@
       return;
     }
     if (!F) return;
-    F.url(meta).then(function (u) {
-      $('imgviewEl').src = u;
-      $('imgview').classList.remove('hidden');
-    }).catch(function () { toast('文件缺失'); });
+    /* 图片：整组附件（除 PDF）统一进预览组件，从被点那张开始 */
+    var imgs = (it.files || []).filter(function (f) {
+      return !(/\.pdf$/i.test(f.relPath) || f.mime === 'application/pdf');
+    });
+    var start = 0;
+    for (var j = 0; j < imgs.length; j++) { if (imgs[j].id === fid) { start = j; break; } }
+    var cat = S.cat(it.catId);
+    var items = imgs.map(function (f) {
+      return { meta: f, note: f.note || '', category: (cat && cat.name) || it.name || '' };
+    });
+    if (!window.XJImgViewer || !XJImgViewer.open(items, start)) toast('图片加载失败');
   }
 
   /* 流水记一笔（充值/消费，正负金额；余额选填=覆盖当前余额） */
@@ -1269,6 +1288,7 @@
   }
 
   function openForm(id) {
+    disposeFormFiles(); // 开表单即清草稿附件：遮罩关闭路径不清理，残留会被误挂到下一条记录
     /* 账号密码分类：还原旧账号管家表单（字段层级/交互一致），详情页编辑也走这里 */
     var probe = id ? S.item(id) : null;
     var probeKey = probe ? probe.key
@@ -1400,7 +1420,15 @@
         return;
       }
       var img = ev.target.closest('img.att-img');
-      if (img && img.src) { $('imgviewEl').src = img.src; $('imgview').classList.remove('hidden'); } // 查看大图
+      if (img && img.src) { // 查看大图（草稿 objectURL；PDF 草稿无预览图不受影响）
+        var drafts = [];
+        formFiles.forEach(function (f) {
+          if (f.url) drafts.push({ url: f.url, name: f.name, size: f.size, note: f.note || '', category: '待保存草稿' });
+        });
+        var di2 = 0;
+        for (var k = 0; k < drafts.length; k++) { if (drafts[k].url === img.src) { di2 = k; break; } }
+        if (window.XJImgViewer) XJImgViewer.open(drafts, di2);
+      }
     });
     $('f_attGrid').addEventListener('input', function (ev) {
       var ni = ev.target.closest('[data-fnotei]');
@@ -1746,12 +1774,8 @@
   $('fab').addEventListener('click', function () { openForm(null); });
   $('btnHome').addEventListener('click', function () { location.href = '../../index.html'; });
   $('privBanner').addEventListener('click', function () { openUnlockSheet(); });
-  $('imgviewClose').addEventListener('click', function () {
-    $('imgview').classList.add('hidden');
-    $('imgviewEl').src = '';
-  });
   $('sheetMask').addEventListener('click', function (e) {
-    if (e.target === this) closeSheet();
+    if (e.target === this) { disposeFormFiles(); closeSheet(); } // 与「取消」同口径清理草稿附件
   });
   $('modalCancel').addEventListener('click', closeModal);
   $('modalOk').addEventListener('click', function () {
@@ -1904,6 +1928,8 @@
   function boot() {
     $('dataVer').textContent = 'v' + VERSION;
     S.onChange = refresh;
+    // 配额溢出提示（2026-12-31 体检）：此前 onQuota 未接线，localStorage 写满静默丢数据
+    S.onQuota = function () { toast('存储空间不足，最新修改可能未保存，请清理数据或导出备份'); };
     if (window.XJSync) {
       window.XJSync.init();
       window.XJSync.onChange = refresh;
