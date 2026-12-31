@@ -1,14 +1,15 @@
 /* ===== 家当管理 belonging-mgr · 数据存储层 =====
  * localStorage 即时写兜底；宿主模式（window.XJ 存在，../../js/sync.js 提供 XJSync）
- * seq 分区协议同步三分区：bel.cats（分类）/ bel.roles（角色）/ bel.items（家当记录）。
+ * seq 分区协议同步三分区：bel.cats（分类）/ bel.items（家当记录）。
+ * 角色：2026-12-28 起升级为宿主全局角色（../../js/roles.js 提供 XJRoles，sys.roles 分区），
+ *   本模块只引用不存储/不管理；bel.roles 私有分区退役，旧数据由 roles.js 迁移并入全局。
  * 独立运行（直接打开模块页）为纯 localStorage，无服务器配置。
  * 设计文档：.doc/家当管理与迁移设计方案 → .doc/家当管理与健康中心设计方案.md 第 3.2 节。
  * 数据模型：
  *   cat   = { id, key, name, icon, color, sort, on:1, sys, quick, createdAt, updatedAt }
- *   role  = { id, name, on:1, sort }
- *   item  = { id, catId, key(分类key 冗余，随分类改key修正), name, member, code, place,
+ *   item  = { id, catId, key(分类key 冗余，随分类改key修正), name, member(角色ID，全局角色), code, place,
  *             mode:'end'|'dur', start, durN, durUnit, end, remindDays,
- *             done, tags[], note, files[{id,relPath,name,size,mime,ts,up}],
+ *             done, tags[], note, files[{id,relPath,name,size,mime,ts,up,note}],
  *             ext{account|cert|contract|medicine|ticket...}, qty, batch, balance, flows[],
  *             createdAt, updatedAt, deviceId, del, delTs, migrate }
  * 附件经宿主 XJFiles 统一文件服务，JSON 不存 Base64。
@@ -17,14 +18,14 @@
  * 删除：逻辑删除（del/delTs），合并时删除态胜出，防多端"复活"。
  */
 window.BL = window.BL || {};
-window.BL.version = '1.3.0';
+window.BL.version = '1.6.0';
 
 (function () {
   'use strict';
 
-  var SEC_CATS = 'bel.cats', SEC_ROLES = 'bel.roles', SEC_ITEMS = 'bel.items';
-  var KEY_CATS = 'bl_cats_v1', KEY_ROLES = 'bl_roles_v1', KEY_ITEMS = 'bl_items_v1';
-  var KEY_MC = 'bl_meta_cats_v1', KEY_MR = 'bl_meta_roles_v1', KEY_MI = 'bl_meta_items_v1';
+  var SEC_CATS = 'bel.cats', SEC_ITEMS = 'bel.items';
+  var KEY_CATS = 'bl_cats_v1', KEY_ITEMS = 'bl_items_v1';
+  var KEY_MC = 'bl_meta_cats_v1', KEY_MI = 'bl_meta_items_v1';
   var KEY_MIG = 'bl_migrated_v1', KEY_DEV = 'xj_device';
 
   /* ---------- 系统内置分类（sys=1 可停用不可删） ---------- */
@@ -113,7 +114,9 @@ window.BL.version = '1.3.0';
       id: String(f.id), relPath: String(f.relPath),
       name: String(f.name || '').slice(0, 120),
       size: Math.max(0, Math.round(+f.size || 0)),
-      mime: String(f.mime || ''), ts: +f.ts || 0, up: f.up ? 1 : 0
+      mime: String(f.mime || ''), ts: +f.ts || 0, up: f.up ? 1 : 0,
+      /* v1.6.0 附件备注：可选字段，旧数据/旧备份缺失时归 ''，normFile 白名单需显式透传 */
+      note: String(f.note || '').slice(0, 60)
     };
   }
   function normFlows(flows) {
@@ -234,20 +237,10 @@ window.BL.version = '1.3.0';
       updatedAt: +c.updatedAt || 0
     };
   }
-  function normRole(r) {
-    r = r || {};
-    return {
-      id: String(r.id || ''),
-      name: String(r.name || '').trim().slice(0, 20),
-      on: r.on === 0 ? 0 : 1,
-      sort: Math.round(+r.sort || 99)
-    };
-  }
-
   /* ---------- 主体 ---------- */
   var store = {
-    cats: [], roles: [], items: [],
-    metaCats: emptyMeta(), metaRoles: emptyMeta(), metaItems: emptyMeta(),
+    cats: [], items: [],
+    metaCats: emptyMeta(), metaItems: emptyMeta(),
     onChange: null, onQuota: null,
     SYS_CATS: SYS_CATS, PALETTE: PALETTE, ICONS: ICONS,
     todayStr: todayStr, addDuration: addDuration, diffDays: diffDays,
@@ -256,16 +249,14 @@ window.BL.version = '1.3.0';
   window.BL.store = store;
 
   function persistCats() { saveJSON(KEY_CATS, store.cats); saveJSON(KEY_MC, store.metaCats); }
-  function persistRoles() { saveJSON(KEY_ROLES, store.roles); saveJSON(KEY_MR, store.metaRoles); }
   function persistItems() { saveJSON(KEY_ITEMS, store.items); saveJSON(KEY_MI, store.metaItems); }
 
   function bump(which) {
     var meta = { ver: genVer(), ts: Date.now(), dirty: true };
     if (which === 'cats') { store.metaCats = meta; persistCats(); }
-    else if (which === 'roles') { store.metaRoles = meta; persistRoles(); }
     else { store.metaItems = meta; persistItems(); }
     if (window.XJSync) {
-      window.XJSync.markDirty(which === 'cats' ? SEC_CATS : which === 'roles' ? SEC_ROLES : SEC_ITEMS);
+      window.XJSync.markDirty(which === 'cats' ? SEC_CATS : SEC_ITEMS);
     }
     if (store.onChange) store.onChange();
   }
@@ -276,16 +267,13 @@ window.BL.version = '1.3.0';
     persistCats(); refreshItemKeys();
     if (store.onChange) store.onChange();
   }
-  function adoptRoles(data, ts, ver) {
-    store.roles = (Array.isArray(data) ? data : []).map(normRole).filter(function (r) { return r.id && r.name; });
-    store.metaRoles = { ver: ver || genVer(), ts: ts || 0, dirty: false };
-    persistRoles();
-    if (store.onChange) store.onChange();
-  }
   function adoptItems(data, ts, ver) {
     store.items = (Array.isArray(data) ? data : []).map(normItem).filter(function (r) { return r.id; });
     store.metaItems = { ver: ver || genVer(), ts: ts || 0, dirty: false };
     persistItems();
+    /* 同步汇聚点归一化（v1.6.0）：远端推来的名称/失效 id 引用落地即修复，
+     * 修复产生变更会重新标脏，下轮把修正后的 id 推回，多端自动收敛 */
+    if (store.normalizeMembers) store.normalizeMembers();
     if (store.onChange) store.onChange();
   }
   // 分类 key 变更后修正记录冗余 key（无 schema 升级需求，纯展示冗余）
@@ -309,13 +297,6 @@ window.BL.version = '1.3.0';
     store.metaCats = (m && typeof m.ts === 'number') ? m : emptyMeta();
     if (store.metaCats.dirty === undefined) store.metaCats.dirty = false;
     if (!store.metaCats.ver) { store.metaCats = { ver: genVer(), ts: Date.now(), dirty: true }; persistCats(); }
-
-    var rr = loadJSON(KEY_ROLES, []);
-    store.roles = (Array.isArray(rr) ? rr : []).map(normRole).filter(function (r) { return r.id && r.name; });
-    var mr = loadJSON(KEY_MR, null);
-    store.metaRoles = (mr && typeof mr.ts === 'number') ? mr : emptyMeta();
-    if (store.metaRoles.dirty === undefined) store.metaRoles.dirty = false;
-    if (!store.metaRoles.ver) { store.metaRoles = { ver: genVer(), ts: Date.now(), dirty: store.roles.length > 0 }; persistRoles(); }
 
     var ri = loadJSON(KEY_ITEMS, []);
     store.items = (Array.isArray(ri) ? ri : []).map(normItem).filter(function (r) { return r.id; });
@@ -354,7 +335,6 @@ window.BL.version = '1.3.0';
   }
   function mergeItems(remote) { return unionDelWin(store.items, remote, normItem); }
   function mergeCats(remote) { return unionDelWin(store.cats, remote, normCat); }
-  function mergeRoles(remote) { return unionDelWin(store.roles, remote, normRole); }
 
   /* ---------- 分类 CRUD ---------- */
   store.cat = function (id) {
@@ -417,62 +397,25 @@ window.BL.version = '1.3.0';
     bump('cats');
   };
 
-  /* ---------- 角色 CRUD ---------- */
+  /* ---------- 角色（全局角色体系，2026-12-28 起） ---------- */
   // 药品为家庭共享数据：member 视为历史遗留，不参与角色体系（自动补片/占用检查均跳过）
   function isMedItem(it) { return (it.key || catKeyOf(it.catId)) === 'medicine'; }
+  // 角色ID形态（r + base36 时间戳起头，≥7 位字母数字）：失效 id 引用不能当名称补片，
+  // 否则会在全局角色表建出「rxxxxxx」垃圾角色（v1.6.0 修复）
+  function isRoleIdShape(v) { return /^r[0-9a-z]{6,}$/i.test(v); }
+  // 角色数据源 = XJRoles（全局，sys.roles 分区）；同步来的记录若挂着未知成员
+  // （旧端名称引用/其他端新成员），按名称补片进全局角色，保证筛选与展示不缺项
   store.roleList = function () {
-    // 自建角色 ∪ 记录里出现过的成员（跨端自动补片；药品记录不补片）
-    var out = store.roles.slice().sort(function (a, b) { return a.sort - b.sort || 0; });
-    var names = out.map(function (r) { return r.name; });
     store.items.forEach(function (it) {
       if (it.del || isMedItem(it)) return;
       var v = String(it.member || '').trim();
-      if (v && names.indexOf(v) < 0) {
-        var r = normRole({ id: newId('r'), name: v, on: 1, sort: 99 });
-        out.push(r); names.push(v);
-        store.roles.push(r);
-      }
+      if (!v || window.XJRoles.byId(v) || window.XJRoles.byName(v)) return;
+      if (isRoleIdShape(v)) return; // 失效 id：保留原值进「未定义」，待 normalizeMembers/手动修复
+      window.XJRoles.ensure(v);
     });
-    return out;
+    return window.XJRoles.list(true);
   };
-  store.roleAdd = function (name) {
-    name = String(name || '').trim().slice(0, 20);
-    if (!name) return null;
-    var exists = store.roles.some(function (r) { return r.name === name; });
-    if (exists) return null;
-    var r = normRole({ id: newId('r'), name: name, on: 1, sort: store.roles.length + 1 });
-    store.roles.push(r);
-    bump('roles');
-    return r.id;
-  };
-  store.roleUpdate = function (id, patch) {
-    var r = store.roles.find(function (x) { return x.id === id; });
-    if (!r) return;
-    if (patch.name !== undefined) r.name = normRole({ name: patch.name }).name;
-    if (patch.on !== undefined) r.on = patch.on ? 1 : 0;
-    r.sort = patch.sort !== undefined ? Math.round(+patch.sort || r.sort) : r.sort;
-    bump('roles');
-  };
-  // 角色排序（上下移交换 sort，与分类 catMove 同款交互；roleUpdate 本就支持 sort，此前缺 UI 入口）
-  store.roleMove = function (id, dir) {
-    var list = store.roles.slice().sort(function (a, b) { return a.sort - b.sort; });
-    var i = -1, k;
-    for (k = 0; k < list.length; k++) { if (list[k].id === id) { i = k; break; } }
-    var j = i + dir;
-    if (i < 0 || j < 0 || j >= list.length) return;
-    var tmp = list[i].sort; list[i].sort = list[j].sort; list[j].sort = tmp;
-    bump('roles');
-  };
-  // 删除角色：关联检查 — 该成员名下仍有家当记录时禁止删除（返回 false；药品不算占用）
-  store.roleRemove = function (id) {
-    var r = store.roles.find(function (x) { return x.id === id; });
-    if (!r) return false;
-    var used = store.items.some(function (it) { return !it.del && !isMedItem(it) && it.member === r.name; });
-    if (used) return false;
-    store.roles = store.roles.filter(function (x) { return x.id !== id; });
-    bump('roles');
-    return true;
-  };
+  store.roleAdd = function (name) { return window.XJRoles.add(name); };
 
   /* ---------- 记录 CRUD ---------- */
   store.item = function (id) {
@@ -496,6 +439,16 @@ window.BL.version = '1.3.0';
     var p = Object.assign({}, patch, { updatedAt: Date.now() });
     var merged = normItem(Object.assign({}, it, p));
     store.items[store.items.indexOf(it)] = merged;
+    bump('items');
+  };
+  /* 附件上传成功后回写 up=1（v1.6.0）：只改文件标记不改 updatedAt（记录不跳位），
+   * bump 产生新 ver 随同步分发，其他设备即可经 NAS 直链显示附件 */
+  store.fileMarkUp = function (id, fid) {
+    var it = store.item(id);
+    if (!it) return;
+    var hit = false;
+    (it.files || []).forEach(function (f) { if (f.id === fid && !f.up) { f.up = 1; hit = true; } });
+    if (!hit) return;
     bump('items');
   };
   // 逻辑删除（保留历史与同步记录）；物理清理由阶段五孤儿清理工具统一处理
@@ -673,9 +626,12 @@ window.BL.version = '1.3.0';
     (Array.isArray(srcAv) ? srcAv : []).forEach(function (a) {
       if (!a || !a.id || existingIds[a.id]) return;
       var cat = store.catByKey('account');
+      /* v1.6.0：角色关系直写 ID（ensure 按名查重/新建并返回 id），
+       * 不再落角色名称字符串——名称引用是账号角色筛选为 0 的数据层根因 */
+      var role = a.role && a.role !== '通用' ? (window.XJRoles.ensure(String(a.role).trim().slice(0, 20)) || '') : '';
       var it = normItem({
         id: a.id, catId: cat ? cat.id : '', key: 'account',
-        name: a.title, member: a.role && a.role !== '通用' ? a.role : '',
+        name: a.title, member: role,
         place: '', mode: 'end', end: '', remindDays: 0, done: 0,
         tags: a.fav ? ['常用'] : [],
         note: a.note || '',
@@ -688,17 +644,14 @@ window.BL.version = '1.3.0';
       added.av++; cats.av.account = (cats.av.account || 0) + 1;
     });
 
-    // 账号管家自建角色并入（同名跳过）
-    var roleNames = store.roles.map(function (r) { return r.name; });
-    (Array.isArray(srcRoles) ? srcRoles : []).forEach(function (name, i) {
+    // 账号管家自建角色并入全局（同名跳过；ensure 含停用按名称查重）
+    (Array.isArray(srcRoles) ? srcRoles : []).forEach(function (name) {
       name = String(name || '').trim().slice(0, 20);
-      if (!name || roleNames.indexOf(name) >= 0) return;
-      store.roles.push(normRole({ id: newId('r'), name: name, on: 1, sort: store.roles.length + 1 }));
-      roleNames.push(name);
+      if (name) window.XJRoles.ensure(name);
     });
 
     bump('items');
-    bump('roles');
+    store.normalizeMembers(); // 兜底：历史强制迁移重跑/异常名称引用一次归一（幂等）
     var info = { ts: now, exp: added.exp, av: added.av, cats: cats,
       src: { exp: Array.isArray(srcExp) ? srcExp.length : 0, av: Array.isArray(srcAv) ? srcAv.length : 0 } };
     try { localStorage.setItem(KEY_MIG, JSON.stringify(info)); } catch (e) { /* 忽略 */ }
@@ -715,7 +668,7 @@ window.BL.version = '1.3.0';
       exportedAt: new Date().toISOString(),
       /* 隐私加密：导出保持密文原样（不解密），备份文件不含口令与密钥 */
       note: (p && p.enabled && p.enabled()) ? '敏感字段已加密（enc:v1: 前缀），备份保持密文原样，需原口令解锁查看' : '',
-      sections: { cats: store.cats, roles: store.roles, items: store.items }
+      sections: { cats: store.cats, roles: window.XJRoles.list(true), items: store.items }
     }, null, 2);
   };
   store.importJSON = function (text) {
@@ -729,13 +682,13 @@ window.BL.version = '1.3.0';
       bump('cats');
     }
     if (Array.isArray(sec.roles)) {
-      store.roles = unionDelWin(store.roles, sec.roles, normRole);
-      bump('roles');
+      window.XJRoles.merge(sec.roles); // 全局角色导入（id 并集 + 删除胜出，同名跳过）
     }
     if (Array.isArray(sec.items)) {
       store.items = mergeItems(sec.items);
       bump('items');
     }
+    store.normalizeMembers(); // 导入完成后统一归一（角色导入/合并也可能补齐名称引用的解析目标）
     return true;
   };
   store.clearAll = function () {
@@ -746,7 +699,7 @@ window.BL.version = '1.3.0';
    * 单次 bump 保持同步协议不变：一次脏标记一次推送） */
   store.persistPrivacy = function () { bump('items'); };
 
-  /* ---------- 同步接入 ---------- */
+  /* ---------- 同步接入（角色分区已上提全局 sys.roles，见 roles.js） ---------- */
   if (window.XJSync) {
     window.XJSync.register(SEC_CATS, {
       read: function () { return { ver: store.metaCats.ver, ts: store.metaCats.ts, data: store.cats }; },
@@ -755,14 +708,6 @@ window.BL.version = '1.3.0';
       setDirty: function (v) { store.metaCats.dirty = !!v; saveJSON(KEY_MC, store.metaCats); },
       isEmpty: function (d) { return !Array.isArray(d) || d.length === 0; },
       merge: function (remote) { return mergeCats(remote); }
-    });
-    window.XJSync.register(SEC_ROLES, {
-      read: function () { return { ver: store.metaRoles.ver, ts: store.metaRoles.ts, data: store.roles }; },
-      write: function (data, ts, ver) { adoptRoles(data, ts, ver); },
-      isDirty: function () { return store.metaRoles.dirty === true; },
-      setDirty: function (v) { store.metaRoles.dirty = !!v; saveJSON(KEY_MR, store.metaRoles); },
-      isEmpty: function (d) { return !Array.isArray(d) || d.length === 0; },
-      merge: function (remote) { return mergeRoles(remote); }
     });
     window.XJSync.register(SEC_ITEMS, {
       read: function () { return { ver: store.metaItems.ver, ts: store.metaItems.ts, data: store.items }; },
@@ -775,4 +720,38 @@ window.BL.version = '1.3.0';
   }
 
   store.load();
+  /* 角色引用归一化（v1.4.0 起，v1.6.0 强化，均幂等）：
+   * ① 旧 id 引用改写：roles.js 同名归一改写角色 id 后，xj_roles_map_v1 记录
+   *    {旧id: 保留id}，这里把 member 引用一次改写到现 id；
+   * ② 名称→ID 归一：member 存角色「名称」的旧数据归一化为角色 ID；
+   * ③ 已删除角色不再被 byId 短路（v1.6.0 修复）：指向已删除角色的引用若存在
+   *    同名在用角色则改写，否则保留原值进「未定义」桶，数据不丢可手动改归属。
+   * 调用时机：脚本加载 / 迁移后 / 同步 adoptItems / 导入 importJSON（全覆盖）。
+   * 返回统计 {total, byMap, byName, kept} 供「我的·数据迁移」展示修复结果。 */
+  store.normalizeMembers = function () {
+    var stat = { total: 0, byMap: 0, byName: 0, kept: 0 };
+    var changed = false;
+    var lmap = window.XJRoles ? window.XJRoles.legacyMap() : {};
+    store.items.forEach(function (it) {
+      if (it.del || !it.member) return;
+      stat.total++;
+      if (lmap[it.member]) { it.member = lmap[it.member]; stat.byMap++; changed = true; }
+      var cur = it.member;
+      var r = window.XJRoles.byId(cur);
+      if (r && !r.del) return;
+      var hit = window.XJRoles.byName(cur);
+      if (hit) { it.member = hit.id; stat.byName++; changed = true; return; }
+      stat.kept++; // 无此 id（或已删除）且无同名角色：保留原值，「未定义」桶待修复
+    });
+    if (changed) { bump('items'); }
+    store.lastNormStat = stat; // 「我的·数据迁移」展示修复结果与校验数量（需求 1.2.3）
+    return stat;
+  };
+  store.normalizeMembers();
+  // 全局角色被其他端/首页设置改动（改名/停用/删除/排序）→ 通知页面刷新
+  if (window.XJRoles) {
+    window.XJRoles.addListener(function () {
+      if (store.onChange) store.onChange();
+    });
+  }
 })();

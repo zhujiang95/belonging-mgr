@@ -102,6 +102,13 @@
   }
   // 账号归属成员：以 item.member 为准（通用角色体系），ext.account.role 为迁移副本不参与判断
   function accRoleOf(it) { return String(it.member || '').trim(); }
+  /* v1.4.0 关联约定：member 存角色 ID，展示层解析名称；旧数据存名称的按名称兼容归一。
+   * 解析不到（如被同步顶掉的角色 ID）→ 统一显示「未定义」，数据仍按原 ID 保留可修复 */
+  function roleById(v) { var rs = S.roleList(); for (var i = 0; i < rs.length; i++) if (rs[i].id === v) return rs[i]; return null; }
+  function roleByName(v) { var rs = S.roleList(); for (var i = 0; i < rs.length; i++) if (rs[i].name === v) return rs[i]; return null; }
+  function roleNameOf(v) { if (!v) return ''; var r = roleById(v) || roleByName(v); return r ? r.name : '未定义'; }
+  function roleKeyOf(v) { if (!v) return ''; var r = roleById(v) || roleByName(v); return r ? r.id : 'raw:' + v; }
+  function isUndefKey(k) { return String(k).indexOf('raw:') === 0; }
   // 当前所选分类是否账号密码分类
   function inAccCat() {
     if (!state.cat) return false;
@@ -114,15 +121,22 @@
     if (on) tags = ['常用'].concat(tags);
     S.itemUpdate(it.id, { tags: tags.slice(0, 6) });
   }
-  function accMatches(it, q) {
+  // 账号搜索命中（名称/账号/网址）+ 待处理状态；与角色无关，构成片计数的稳定基数
+  function accSearchOk(it, q) {
     if (state.status === 'todo' && it.done) return false;
-    if (state.accRole !== null && accRoleOf(it) !== state.accRole) return false;
-    if (q) {
-      var a = (it.ext && it.ext.account) || {};
-      var hay = (it.name + '\n' + (a.account || '') + '\n' + (a.url || '')).toLowerCase();
-      if (hay.indexOf(q) < 0) return false;
-    }
-    return true;
+    if (!q) return true;
+    var a = (it.ext && it.ext.account) || {};
+    var hay = (it.name + '\n' + (a.account || '') + '\n' + (a.url || '')).toLowerCase();
+    return hay.indexOf(q) >= 0;
+  }
+  function accMatches(it, q) {
+    /* v1.6.0 修复：与片计数同口径——member 经 roleKeyOf 解析（id/名称/失效值）后比较。
+     * 旧逻辑拿 member 原值直接比角色 ID，名称遗留/失效 id 数据恒不匹配，
+     * 且计数条基于已过滤列表 → 切角色后列表与计数全部归 0 */
+    var m = accRoleOf(it), k = roleKeyOf(m);
+    if (state.accRole === '__undef') { if (!m || !isUndefKey(k)) return false; }
+    else if (state.accRole !== null && k !== state.accRole) return false;
+    return accSearchOk(it, q);
   }
   // 取密码明文：密文且已解密过 → accPlain（对象或字符串）；未解密返回 null（卡片保持打码）
   function accPlainPw(it) {
@@ -169,7 +183,7 @@
     var a = (it.ext && it.ext.account) || {};
     var lines = [];
     if (it.name) lines.push('名称：' + it.name);
-    if (it.member) lines.push('成员：' + it.member);
+    if (it.member) lines.push('成员：' + roleNameOf(it.member));
     if (a.account) lines.push('账号：' + a.account);
     if (a.password) {
       var pw = accPlainPw(it);
@@ -225,32 +239,39 @@
     else state.revealId = it.id;
     refresh();
   }
-  /* 成员筛选片（账号分类专用；「全部」= null，「＋」新建成员，「通用」= 无归属） */
+  /* 成员筛选片（账号分类专用；「全部」= null，「＋」新建成员，「通用」= 无归属）
+   * 入参 base = 状态+搜索过滤后、角色过滤前的全集：片计数稳定，不随选中角色清零（v1.6.0） */
   var ACC_ADD_CHIP = '<button class="role-chip role-add" data-accaddrole="1">＋ 新增成员</button>';
-  function accRoleBarHtml(list) {
+  function accRoleBarHtml(base) {
     var roles = S.roleList().filter(function (r) { return r.on; });
     var chips = [{ v: null, n: '全部' }];
-    roles.forEach(function (r) { chips.push({ v: r.name, n: r.name }); });
-    var cntAll = 0, cntUni = 0;
-    list.forEach(function (it) {
+    roles.forEach(function (r) { chips.push({ v: r.id, n: r.name }); });
+    var cntAll = 0, cntUni = 0, cntUndef = 0;
+    base.forEach(function (it) {
       cntAll++;
-      if (!accRoleOf(it)) cntUni++;
+      var m = accRoleOf(it);
+      if (!m) { cntUni++; return; }
+      if (isUndefKey(roleKeyOf(m))) cntUndef++;
     });
     var html = '<div class="role-bar" id="accRoleBar">';
     chips.forEach(function (c) {
-      var cnt = c.v === null ? cntAll : list.filter(function (it) { return accRoleOf(it) === c.v; }).length;
+      var cnt = c.v === null ? cntAll : base.filter(function (it) { return roleKeyOf(accRoleOf(it)) === c.v; }).length;
       html += '<button class="role-chip' + (state.accRole === c.v ? ' on' : '') +
         '" data-accrole="' + esc(c.v === null ? '__all' : c.v) + '">' + esc(c.n) + '<i>' + cnt + '</i></button>';
     });
-    if (cntUni) html += '<button class="role-chip' + (state.accRole === '' ? ' on' : '') +
+    /* 通用（未分配）片常驻：即使 0 条也提供稳定入口（未分配数据可随时查看） */
+    html += '<button class="role-chip' + (state.accRole === '' ? ' on' : '') +
       '" data-accrole="">通用<i>' + cntUni + '</i></button>';
+    if (cntUndef) html += '<button class="role-chip' + (state.accRole === '__undef' ? ' on' : '') +
+      '" data-accrole="__undef">未定义<i>' + cntUndef + '</i></button>';
     html += ACC_ADD_CHIP + '</div>';
     return html;
   }
   function accListHtml() {
     var q = state.search.trim().toLowerCase();
-    var list = S.live().filter(function (it) { return it.key === 'account'; }).filter(function (it) { return accMatches(it, q); });
-    var html = accRoleBarHtml(list);
+    var base = S.live().filter(function (it) { return it.key === 'account'; }).filter(function (it) { return accSearchOk(it, q); });
+    var list = base.filter(function (it) { return accMatches(it, q); });
+    var html = accRoleBarHtml(base);
     if (!list.length) {
       html += '<div class="empty-tip"><div class="empty-art">🔐</div>' +
         (S.live().some(function (it) { return it.key === 'account'; })
@@ -263,12 +284,18 @@
       return b.updatedAt - a.updatedAt;
     });
     if (state.accRole === null) {
-      // 「全部」视图：按成员分组（启用成员 → 通用兜底）
-      var roles = S.roleList().filter(function (r) { return r.on; }).map(function (r) { return r.name; });
-      roles.concat(['']).forEach(function (role) {
-        var sub = list.filter(function (it) { return accRoleOf(it) === role; });
+      // 「全部」视图：按成员分组（启用成员 → 通用兜底 → 未定义兜底）
+      var groups = S.roleList().filter(function (r) { return r.on; }).map(function (r) { return { key: r.id, label: r.name }; });
+      groups.push({ key: '', label: '通用' });
+      groups.push({ key: '__undef', label: '未定义' });
+      groups.forEach(function (g) {
+        var sub = list.filter(function (it) {
+          var m = accRoleOf(it);
+          if (g.key === '__undef') return !!m && isUndefKey(roleKeyOf(m));
+          return roleKeyOf(m) === g.key;
+        });
         if (!sub.length) return;
-        html += '<div class="group-h"><span>' + esc(role || '通用') + '</span><i>' + sub.length + '</i></div>';
+        html += '<div class="group-h"><span>' + esc(g.label) + '</span><i>' + sub.length + '</i></div>';
         sub.forEach(function (it) { html += accCardHtml(it, q); });
       });
     } else {
@@ -288,9 +315,10 @@
     $('ar_save').addEventListener('click', function () {
       var name = $('ar_name').value.trim();
       if (!name) { toast('请输入成员名称'); return; }
-      if (S.roleAdd(name) === null) { toast('该成员已存在'); return; }
+      var nid = S.roleAdd(name);
+      if (!nid) { toast('该成员已存在'); return; }
       closeSheet();
-      state.accRole = name; // 保存后自动切到新成员筛选
+      state.accRole = nid; // 保存后自动切到新成员筛选（按 ID 关联）
       refresh();
       toast('已新增成员「' + name + '」');
     });
@@ -328,7 +356,7 @@
     var html = '<div class="f-row"><label class="f-label">名称 *</label>' +
       '<input id="af_title" value="' + esc(it ? it.name : '') + '" maxlength="60" placeholder="例如：宽带账号、路由器后台"></div>';
     html += '<div class="f-row"><label class="f-label">所属成员</label><select id="af_role"><option value="">通用</option>' +
-      roles.map(function (r) { return '<option' + (it && it.member === r.name ? ' selected' : '') + '>' + esc(r.name) + '</option>'; }).join('') +
+      roles.map(function (r) { return '<option value="' + esc(r.id) + '"' + (it && it.member && roleKeyOf(it.member) === r.id ? ' selected' : '') + '>' + esc(r.name) + '</option>'; }).join('') +
       '</select></div>';
     html += '<div class="f-row"><label class="f-label">账号 / 手机号 / 邮箱</label>' +
       '<input id="af_acct" maxlength="60" autocomplete="off" value="' + (ae ? '' : esc(a.account || '')) + '"' + (ae ? ' placeholder="' + lockPh + '"' : '') + '></div>';
@@ -463,7 +491,8 @@
   /* ---------- 通用列表渲染 ---------- */
   function matches(it) {
     if (state.cat && it.catId !== state.cat) return false;
-    if (state.member && it.member !== state.member) return false;
+    if (state.member === '__undef') return !!it.member && isUndefKey(roleKeyOf(it.member));
+    if (state.member && roleKeyOf(it.member) !== state.member) return false;
     if (state.status === 'todo' && it.done) return false;
     if (state.status === 'done' && !it.done) return false;
     if (state.search) {
@@ -510,7 +539,7 @@
     var tags = [];
     var c = catOf(it);
     if (c) tags.push('<span class="it-cat" style="background:' + c.color + '22;color:' + c.color + '">' + esc(c.name) + '</span>');
-    if (it.member && it.key !== 'medicine') tags.push('<span class="it-tag">' + esc(it.member) + '</span>'); // 药品家庭共享，不再展示成员
+    if (it.member && it.key !== 'medicine') tags.push('<span class="it-tag">' + esc(roleNameOf(it.member)) + '</span>'); // 药品家庭共享，不再展示成员
     if (it.balance !== null) tags.push('<span class="it-tag balance">余额 ¥' + fmtMoney(it.balance) + '</span>');
     if (it.qty !== null) tags.push('<span class="it-tag">数量 ' + it.qty + '</span>');
     if (it.batch) tags.push('<span class="it-tag">批号 ' + esc(it.batch) + '</span>');
@@ -568,8 +597,10 @@
     var html = '<div class="filter-chips" id="memberChips">' +
       '<button data-m="" class="' + (state.member === '' ? 'on' : '') + '">全部成员</button>';
     roles.forEach(function (r) {
-      html += '<button data-m="' + esc(r.name) + '" class="' + (state.member === r.name ? 'on' : '') + '">' + esc(r.name) + '</button>';
+      html += '<button data-m="' + esc(r.id) + '" class="' + (state.member === r.id ? 'on' : '') + '">' + esc(r.name) + '</button>';
     });
+    var cntUndef = S.live().filter(function (it) { return it.member && it.key !== 'medicine' && isUndefKey(roleKeyOf(it.member)); }).length;
+    if (cntUndef) html += '<button data-m="__undef" class="' + (state.member === '__undef' ? 'on' : '') + '">未定义<i>' + cntUndef + '</i></button>';
     return html + '</div>';
   }
 
@@ -690,19 +721,14 @@
     });
     html += '<div class="me-row" id="opAddCat"><span class="m-ic">➕</span><span class="m-name">新增分类</span><span class="m-arrow">›</span></div></div>';
 
-    html += '<div class="me-card"><div class="me-title">成员 / 角色（账号、证件等家当的归属）</div>';
+    html += '<div class="me-card"><div class="me-title">成员 / 角色（全局成员，账号、证件等家当的归属）</div>';
     roles.forEach(function (r) {
       html += '<div class="mg-row">' +
         '<span class="mg-ic">👤</span>' +
         '<div class="mg-main"><div class="mg-name">' + esc(r.name) + (r.on ? '' : ' <span class="m-sub">· 已停用</span>') + '</div></div>' +
-        '<div class="mg-ops">' +
-        '<button data-roleup="' + r.id + '">↑</button>' +
-        '<button data-roledown="' + r.id + '">↓</button>' +
-        '<button data-roleedit="' + r.id + '">✎</button>' +
-        '<button data-roledel="' + r.id + '" class="off-op">✕</button>' +
-        '</div></div>';
+        '</div>';
     });
-    html += '<div class="me-row" id="opAddRole"><span class="m-ic">➕</span><span class="m-name">新增成员</span><span class="m-arrow">›</span></div></div>';
+    html += '<div class="me-note">成员已升级为全局角色：在<b>首页 → 设置 → 角色管理</b>中新增、改名、停用与排序，所有模块同步生效；账号页筛选片的「＋新增成员」仍可快捷添加。</div></div>';
 
     html += '<div class="me-card"><div class="me-title">数据迁移（到期管家 / 账号管家 → 家当管理）</div>';
     if (mig) {
@@ -710,6 +736,12 @@
         '<div class="me-row" id="opMigrate"><span class="m-ic">🔄</span><span class="m-name">重新执行迁移（合并新增）</span><span class="m-arrow">›</span></div>';
     } else {
       html += '<div class="me-row" id="opMigrate"><span class="m-ic">📥</span><span class="m-name">立即迁移旧模块数据</span><span class="m-arrow">›</span></div>';
+    }
+    /* v1.6.0：角色引用修复结果与校验数量（需求：历史数据兼容输出修复统计） */
+    var ns = S.lastNormStat;
+    if (ns && (ns.byMap || ns.byName || ns.kept)) {
+      html += '<div class="mig-summary">角色引用修复：按 ID 映射改写 ' + ns.byMap + ' 处、按名称匹配补 ID ' + ns.byName +
+        ' 处；无法匹配保留原值 ' + ns.kept + ' 处（列表显示「未定义」，编辑即可改归属）。共校验有成员记录 ' + ns.total + ' 条。</div>';
     }
     html += '</div>';
 
@@ -875,18 +907,30 @@
   }
 
   /* ---------- 详情弹层 ---------- */
+  /* v1.6.0：附件格增加上传状态角标（待上传/上传中/失败+原因）、单张重试、备注展示；
+   * 失败汇总提供一键全部重试。状态来源 F.stateOf（fileservice 本次会话上传状态） */
   function renderFiles(files, catKey) {
     var html = '<div class="att-grid">';
+    var fails = 0;
     (files || []).forEach(function (f) {
       var isPdf = /\.pdf$/i.test(f.relPath) || f.mime === 'application/pdf';
+      var st = F ? F.stateOf(f.id) : null;
+      var stHtml = f.up ? '' :
+        (st && st.st === 'uping' ? '<div class="att-up uping">上传中…</div>' :
+          (st && st.st === 'fail' ? '<div class="att-up fail" title="' + esc(st.err || '') + '">失败 ' + esc(st.err || '') + '</div>' :
+            '<div class="att-up">待上传</div>'));
+      if (!f.up && st && st.st === 'fail') fails++;
       html += '<div class="att" data-f="' + esc(f.id) + '">' +
         (isPdf ? '<div class="att-pdf">📄</div>' : '<img class="att-img" data-fid="' + esc(f.id) + '" alt="">') +
         '<button class="att-del" data-fdel="' + esc(f.id) + '" title="删除附件">✕</button>' +
+        (!f.up && F ? '<button class="att-retry" data-fretry="' + esc(f.id) + '" title="重新上传">↻</button>' : '') +
         '<div class="att-name">' + esc(f.name) + '</div>' +
-        (f.up ? '' : '<div class="att-up">待上传</div>') +
+        (f.note ? '<div class="att-note">' + esc(f.note) + '</div>' : '') +
+        stHtml +
         '</div>';
     });
     html += '<button class="att-add" id="attAdd"><span class="plus">＋</span>添加附件</button></div>';
+    if (fails && F) html += '<button class="btn att-retry-all" id="attRetryAll">↻ 重试全部失败上传（' + fails + '）</button>';
     return html;
   }
   function wireAttachImgs(rootEl, it) {
@@ -908,7 +952,7 @@
     var html = '<div class="d-head">' +
       '<span class="it-icon">' + (c ? c.icon : '📦') + '</span>' +
       '<div><div class="d-name">' + esc(it.name) + '</div>' +
-      '<div class="d-sub">' + (c ? esc(c.name) : '未分类') + (it.member && it.key !== 'medicine' ? ' · ' + esc(it.member) : '') + '</div></div>' +
+      '<div class="d-sub">' + (c ? esc(c.name) : '未分类') + (it.member && it.key !== 'medicine' ? ' · ' + esc(roleNameOf(it.member)) : '') + '</div></div>' +
       '<div class="d-days"><div class="it-days ' + cls + '" style="font-size:15px">' + (it.done ? '已处理' : it.end ? daysText(left) : '长期有效') + '</div></div>' +
       '</div>';
 
@@ -1063,7 +1107,30 @@
         toast('已删除（可在备份中找回）');
       });
     });
-    $('attAdd').addEventListener('click', function () { $('fileInput').click(); });
+    $('attAdd').addEventListener('click', function () { attachTarget = 'detail'; $('fileInput').click(); });
+    // 单张重试（v1.6.0）：F.retry(id) 重新上传本地副本，成功后 fileMarkUp 回写并重开详情
+    $('sheetBody').querySelectorAll('[data-fretry]').forEach(function (btn) {
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        if (!F) return;
+        var fid = btn.getAttribute('data-fretry');
+        btn.disabled = true;
+        F.retry(fid).then(function (res) {
+          if (res && res.ok) { toast('上传成功'); openDetail(state.detailId); }
+          else { btn.disabled = false; toast('重试失败：' + ((res && res.err) || '网络错误')); }
+        });
+      });
+    });
+    var retryAllBtn = $('attRetryAll');
+    if (retryAllBtn) retryAllBtn.addEventListener('click', function () {
+      if (!F) return;
+      retryAllBtn.disabled = true;
+      toast('正在重新上传…');
+      F.uploadPending().then(function () {
+        toast('重试完成');
+        openDetail(state.detailId);
+      });
+    });
     $('sheetBody').querySelectorAll('[data-fdel]').forEach(function (btn) {
       btn.addEventListener('click', function (ev) {
         ev.stopPropagation();
@@ -1232,7 +1299,7 @@
           return '<option value="' + c.id + '"' + (c.id === catId ? ' selected' : '') + '>' + c.icon + ' ' + esc(c.name) + '</option>';
         }).join('') + '</select></div>' +
         '<div class="f-row"><label class="f-label">所属成员</label><select id="f_member"><option value="">不指定</option>' +
-        roles.map(function (r) { return '<option' + (it && it.member === r.name ? ' selected' : '') + '>' + esc(r.name) + '</option>'; }).join('') +
+        roles.map(function (r) { return '<option value="' + esc(r.id) + '"' + (it && it.member && roleKeyOf(it.member) === r.id ? ' selected' : '') + '>' + esc(r.name) + '</option>'; }).join('') +
         '</select></div></div>';
     }
     html += '<div class="f-grid"><div class="f-row"><label class="f-label">编号</label>' +
@@ -1274,6 +1341,16 @@
       '<input id="f_tags" value="' + esc(it ? it.tags.join(',') : '') + '" maxlength="80" placeholder="如 常用,家庭"></div>';
     html += '<div class="f-row"><label class="f-label">备注</label>' +
       '<textarea id="f_note" maxlength="500">' + esc(it ? it.note : '') + '</textarea></div>';
+    /* v1.6.0 表单内图片附件（需求：新增/编辑家当时上传）：相册/拍照双入口，
+     * 本地暂存预览（objectURL）+ 单张删除 + 查看大图 + 附件备注；
+     * 保存时统一落盘（IndexedDB + NAS 后台补传），取消表单零残留。
+     * 已有附件仍在详情页管理，表单只负责新增，避免误删 */
+    html += '<div class="f-row"><label class="f-label">添加图片附件（原样保存不压缩）</label>' +
+      '<div class="att-grid att-grid-form" id="f_attGrid"></div>' +
+      '<div class="f-att-ops">' +
+      '<button type="button" class="mini-btn" id="f_attGallery">🖼 相册选择</button>' +
+      '<button type="button" class="mini-btn" id="f_attCamera">📷 拍照</button>' +
+      '<span class="f-att-tip">支持多选，可填备注</span></div></div>';
     html += '<div class="sheet-actions">' +
       '<button class="btn" id="fCancel">取消</button>' +
       '<button class="btn primary" id="fSave">' + (it ? '保存修改' : '添加家当') + '</button></div>';
@@ -1309,7 +1386,27 @@
         if (vals.mfa !== undefined && $('f_mfa')) $('f_mfa').value = vals.mfa;
       });
     }
-    $('fCancel').addEventListener('click', closeSheet);
+    /* v1.6.0 表单附件事件：相册/拍照 → 暂存预览；缩略图删除/备注/大图预览 */
+    renderFormFiles();
+    $('f_attGallery').addEventListener('click', function () { attachTarget = 'form'; $('fileInput').click(); });
+    $('f_attCamera').addEventListener('click', function () { attachTarget = 'form'; $('cameraInput').click(); });
+    $('f_attGrid').addEventListener('click', function (ev) {
+      var del = ev.target.closest('[data-fdeli]');
+      if (del) {
+        var di = +del.getAttribute('data-fdeli');
+        if (formFiles[di] && formFiles[di].url) { try { URL.revokeObjectURL(formFiles[di].url); } catch (e) { /* 忽略 */ } }
+        formFiles.splice(di, 1);
+        renderFormFiles();
+        return;
+      }
+      var img = ev.target.closest('img.att-img');
+      if (img && img.src) { $('imgviewEl').src = img.src; $('imgview').classList.remove('hidden'); } // 查看大图
+    });
+    $('f_attGrid').addEventListener('input', function (ev) {
+      var ni = ev.target.closest('[data-fnotei]');
+      if (ni && formFiles[+ni.getAttribute('data-fnotei')]) formFiles[+ni.getAttribute('data-fnotei')].note = ni.value;
+    });
+    $('fCancel').addEventListener('click', function () { disposeFormFiles(); closeSheet(); });
     $('fSave').addEventListener('click', function () {
       var name = $('f_name').value.trim();
       if (!name) { toast('请填写名称'); return; }
@@ -1337,11 +1434,38 @@
       } else {
         patch.mode = 'end'; patch.end = ''; patch.start = ''; patch.durN = 0;
       }
+      /* v1.6.0：暂存附件统一落盘拿元数据，与记录一次写入（单次 bump）；
+       * 落盘失败中止提交（防出现"记录在、附件丢"），保存按钮恢复可重试 */
+      function commitFormFiles(pp, done) {
+        if (!formFiles.length) { done(pp); return; }
+        if (!F) { toast('当前环境不支持附件存储，本次未保存附件'); done(pp); return; }
+        var catKey = c ? c.key : 'other';
+        var seq = Promise.resolve(), metas = [];
+        $('fSave').disabled = true;
+        formFiles.forEach(function (ff) {
+          seq = seq.then(function () {
+            return F.save('pic/belonging/' + catKey, ff.file, ff.name || ff.file.name).then(function (meta) {
+              meta.note = String(ff.note || '').slice(0, 60);
+              metas.push(meta);
+            });
+          });
+        });
+        seq.then(function () {
+          pp.files = (state.editId && it && it.files ? it.files.slice() : []).concat(metas);
+          done(pp);
+        }).catch(function () {
+          $('fSave').disabled = false;
+          toast('附件保存失败，未提交，请重试');
+        });
+      }
       function saveItem(pp) {
-        if (state.editId) S.itemUpdate(state.editId, pp);
-        else S.itemAdd(pp);
-        closeSheet();
-        toast(state.editId ? '已保存' : '已添加');
+        commitFormFiles(pp, function (ppf) {
+          if (state.editId) S.itemUpdate(state.editId, ppf);
+          else S.itemAdd(ppf);
+          disposeFormFiles();
+          closeSheet();
+          toast(state.editId ? '已保存' : '已添加');
+        });
       }
       /* 隐私加密写路径：敏感字段在写入 store 前加密（encryptPatch 幂等跳过已加密值）。
        * 未解锁时：敏感字段留空 = 保留原密文；录入新值必须先解锁，绝不落明文。 */
@@ -1428,35 +1552,44 @@
     });
   }
 
-  function openRoleForm(roleId) {
-    var r = roleId ? S.roles.filter(function (x) { return x.id === roleId; })[0] : null;
-    var html = '<div class="f-row"><label class="f-label">成员名称 *</label>' +
-      '<input id="rp_name" value="' + esc(r ? r.name : '') + '" maxlength="20" placeholder="如 爸爸 / 妈妈 / 孩子"></div>';
-    if (r) {
-      html += '<div class="f-row"><label class="f-label">状态</label><select id="rp_on">' +
-        '<option value="1"' + (r.on ? ' selected' : '') + '>启用</option>' +
-        '<option value="0"' + (!r.on ? ' selected' : '') + '>停用（不再出现在筛选与表单）</option></select></div>';
-    }
-    html += '<div class="sheet-actions"><button class="btn" id="rp_cancel">取消</button>' +
-      '<button class="btn primary" id="rp_save">保存</button></div>';
-    openSheet(html);
-    $('rp_cancel').addEventListener('click', closeSheet);
-    $('rp_save').addEventListener('click', function () {
-      var name = $('rp_name').value.trim();
-      if (!name) { toast('请填写成员名称'); return; }
-      if (r) S.roleUpdate(r.id, { name: name, on: $('rp_on') ? $('rp_on').value === '1' : 1 });
-      else if (!S.roleAdd(name)) { toast('该成员已存在'); return; }
-      closeSheet();
-      toast('已保存');
-    });
-  }
-
   /* ---------- 附件上传 ---------- */
-  var attachTarget = null; // 上传期间暂存（详情重渲染后重取）
-  $('fileInput').addEventListener('change', function () {
-    var files = Array.prototype.slice.call(this.files);
-    this.value = '';
-    if (!files.length || !F) return;
+  /* v1.6.0：fileInput 按 attachTarget 分发——'detail' 详情直传（原行为），
+   * 'form' 表单暂存（保存时才落盘，取消零残留）；cameraInput 提供拍照入口 */
+  var attachTarget = null;
+  // 表单暂存附件 {file, url(本地预览 objectURL), name, note}
+  var formFiles = [];
+  function disposeFormFiles() {
+    formFiles.forEach(function (f) { if (f.url) { try { URL.revokeObjectURL(f.url); } catch (e) { /* 忽略 */ } } });
+    formFiles = [];
+    var g = $('f_attGrid');
+    if (g) g.innerHTML = '';
+  }
+  function renderFormFiles() {
+    var g = $('f_attGrid');
+    if (!g) return;
+    if (!formFiles.length) { g.innerHTML = '<div class="f-att-empty">未添加，点下方按钮选择（最多 9 张）</div>'; return; }
+    g.innerHTML = formFiles.map(function (f, i) {
+      var isPdf = f.mime === 'application/pdf';
+      return '<div class="att" data-fi="' + i + '">' +
+        (isPdf ? '<div class="att-pdf">📄</div>' : '<img class="att-img" src="' + esc(f.url) + '" alt="">') +
+        '<button class="att-del" data-fdeli="' + i + '" title="移除">✕</button>' +
+        '<input class="att-note-in" data-fnotei="' + i + '" maxlength="60" placeholder="备注" value="' + esc(f.note || '') + '">' +
+        '<div class="att-name">' + esc(f.name) + '</div></div>';
+    }).join('');
+  }
+  function addFormFiles(files) {
+    files.forEach(function (file) {
+      if (formFiles.length >= 9) { toast('单次最多添加 9 个附件'); return; }
+      var url = '';
+      if (file.type && file.type.indexOf('image/') === 0) {
+        try { url = URL.createObjectURL(file); } catch (e) { /* 忽略 */ }
+      }
+      formFiles.push({ file: file, url: url, name: file.name || '', note: '', mime: file.type || '', size: file.size || 0 });
+    });
+    renderFormFiles();
+  }
+  // 详情页直传（原 v1.5.0 行为）：逐张 F.save 落盘 + 并入记录 files
+  function uploadDetailFiles(files) {
     var it = S.item(state.detailId);
     if (!it) return;
     var catKey = it.key || 'other';
@@ -1479,6 +1612,54 @@
       var cur = S.item(state.detailId);
       if (cur) openDetail(cur.id);
     }).catch(function () { toast('附件保存失败'); });
+  }
+  function dispatchPickFiles(files) {
+    if (!files.length) return;
+    if (!F) { toast('当前环境不支持附件存储'); return; }
+    if (attachTarget === 'form') addFormFiles(files);
+    else uploadDetailFiles(files);
+  }
+  $('fileInput').addEventListener('change', function () {
+    var files = Array.prototype.slice.call(this.files);
+    this.value = '';
+    dispatchPickFiles(files);
+  });
+  $('cameraInput').addEventListener('change', function () {
+    var files = Array.prototype.slice.call(this.files);
+    this.value = '';
+    dispatchPickFiles(files);
+  });
+  // 找到挂着某附件的记录（上传成功回写 up 标记用）
+  function itemWithFile(fid) {
+    var arr = S.live();
+    for (var i = 0; i < arr.length; i++) {
+      var fs = arr[i].files || [];
+      for (var j = 0; j < fs.length; j++) if (fs[j].id === fid) return arr[i];
+    }
+    return null;
+  }
+  /* 上传状态回调（fileservice）：角标就地刷新，不打断详情其他操作；
+   * 成功后 S.fileMarkUp 单独回写 up=1（不碰 updatedAt，记录不在列表跳位），
+   * 随同步分发 → 其他设备可经 NAS 直链显示同一附件 */
+  if (F) F.onState(function (fid, st) {
+    if (st.st === 'up') {
+      var owner = itemWithFile(fid);
+      if (owner) S.fileMarkUp(owner.id, fid);
+    }
+    var cell = document.querySelector('.att[data-f="' + fid + '"]');
+    if (!cell) return;
+    var badge = cell.querySelector('.att-up');
+    if (!badge) return;
+    if (st.st === 'uping') { badge.textContent = '上传中…'; badge.classList.add('uping'); badge.classList.remove('fail'); }
+    else if (st.st === 'up') {
+      badge.remove();
+      var rb = cell.querySelector('[data-fretry]');
+      if (rb) rb.remove();
+    } else if (st.st === 'fail') {
+      badge.textContent = '失败 ' + (st.err || '');
+      badge.classList.add('fail');
+      badge.classList.remove('uping');
+    }
   });
 
   /* ---------- 迁移 ---------- */
@@ -1676,27 +1857,7 @@
       });
       return;
     }
-    var roleUp = t.closest('[data-roleup]');
-    if (roleUp) { S.roleMove(roleUp.getAttribute('data-roleup'), -1); return; }
-    var roleDown = t.closest('[data-roledown]');
-    if (roleDown) { S.roleMove(roleDown.getAttribute('data-roledown'), 1); return; }
-    var roleEdit = t.closest('[data-roleedit]');
-    if (roleEdit) { openRoleForm(roleEdit.getAttribute('data-roleedit')); return; }
-    var roleDel = t.closest('[data-roledel]');
-    if (roleDel) {
-      var rid = roleDel.getAttribute('data-roledel');
-      var r = S.roles.filter(function (x) { return x.id === rid; })[0];
-      if (!r) return;
-      var used = S.live().some(function (it) { return it.member === r.name; });
-      confirmDo('删除成员', used
-        ? '「' + r.name + '」名下还有家当记录，不能删除。请先把这些家当改属其他成员。'
-        : '删除成员「' + r.name + '」？', true, function () {
-          if (!used && !S.roleRemove(rid)) toast('删除失败');
-        });
-      return;
-    }
     if (t.closest('#opAddCat')) { openCatForm(null); return; }
-    if (t.closest('#opAddRole')) { openRoleForm(null); return; }
     if (t.closest('#opMigrate')) {
       confirmDo('重新迁移', '将再次读取到期管家/账号管家本地数据并合并（同 ID 自动跳过，旧数据保留不动）。继续？', false, function () {
         doMigrate(true);
