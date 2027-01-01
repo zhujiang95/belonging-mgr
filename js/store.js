@@ -25,7 +25,7 @@
  *   白名单校验随同步/导出透传。
  */
 window.BL = window.BL || {};
-window.BL.version = '1.8.0';
+window.BL.version = '1.8.1';
 
 (function () {
   'use strict';

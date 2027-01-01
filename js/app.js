@@ -1846,8 +1846,12 @@
   });
   $('modalCancel').addEventListener('click', closeModal);
   $('modalOk').addEventListener('click', function () {
+    /* v1.8.1 修复：closeModal() 内部把 modalCb 置 null，旧实现先关窗再读 modalCb
+     * 恒为 null → 所有确认回调（删分类/删家当/清除已处理/迁移确认等）静默不执行，
+     * 表现为「点了确定没反应、分类删不掉」。先暂存回调再关窗。 */
+    var cb = modalCb;
     closeModal();
-    if (modalCb) modalCb();
+    if (cb) cb();
   });
 
   function bindList(wrapId) {
