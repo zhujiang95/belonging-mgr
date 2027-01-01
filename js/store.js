@@ -16,9 +16,16 @@
  * 迁移：首次打开把 ex_items_v1（到期管家）/ av_vault_v1+av_roles_v1（账号管家）
  *   只读复制为本模块数据（源数据不动，bl_migrated_v1 幂等标记）。
  * 删除：逻辑删除（del/delTs），合并时删除态胜出，防多端"复活"。
+ * 分类（v1.7.0）：内置分类 sys=1 禁止删除，自定义分类允许删除；
+ *   分类删除同为逻辑删除墓碑（del/delTs），unionDelWin 删除态胜出防多端复活；
+ *   normCat 按 key 兜底修复内置标记（旧数据/导入丢失 sys 时自动归位，自定义 key
+ *   恒为 'x'+随机 不会与内置 key 撞车）；ensureSysCats 在加载/同步/导入后补齐
+ *   缺失的内置分类（老数据自动获得新增分类，如珠宝首饰）。
+ * 分类扩展字段（v1.7.0）：珠宝首饰 ext.jewelry = { weight 克重(g), price 单价(元) }，
+ *   白名单校验随同步/导出透传。
  */
 window.BL = window.BL || {};
-window.BL.version = '1.6.1';
+window.BL.version = '1.7.0';
 
 (function () {
   'use strict';
@@ -37,11 +44,15 @@ window.BL.version = '1.6.1';
     { key: 'policy',   name: '保单',        icon: '🛡️', color: '#3DAF8B', quick: 0 },
     { key: 'account',  name: '账号密码',    icon: '🔑', color: '#E86452', quick: 1 },
     { key: 'medicine', name: '药品',        icon: '💊', color: '#52B788', quick: 1 },
+    { key: 'jewelry',  name: '珠宝首饰',    icon: '💎', color: '#C9A227', quick: 1 },
     { key: 'car',      name: '车辆资料',    icon: '🚗', color: '#5B8DEF', quick: 0 },
     { key: 'house',    name: '房产资料',    icon: '🏠', color: '#C4885B', quick: 0 },
     { key: 'pay',      name: '银行卡/支付', icon: '💳', color: '#E8B93D', quick: 0 },
     { key: 'other',    name: '其他',        icon: '📦', color: '#8A94A6', quick: 0 }
   ];
+  /* 内置 key 集合：normCat 按此兜底修复 sys 标记（旧数据/导入丢失 sys 的内置分类自动归位；
+   * 自定义分类 key 恒为 'x'+随机段，与内置 key 无撞车可能） */
+  var SYS_KEYS = SYS_CATS.map(function (c) { return c.key; });
   var PALETTE = ['#4C8DFF', '#8A6CF0', '#E8A23D', '#D97BA6', '#3DAF8B', '#E86452',
     '#52B788', '#5B8DEF', '#C4885B', '#E8B93D', '#8A94A6', '#6FC3DF'];
   var ICONS = ['🪪', '📄', '🧾', '🎫', '🛡️', '🔑', '💊', '🚗', '🏠', '💳', '📦',
@@ -181,6 +192,12 @@ window.BL.version = '1.6.1';
       date: isDate(ext.ticket.date) ? ext.ticket.date : '',
       reimburse: ext.ticket.reimburse ? 1 : 0
     };
+    /* v1.7.0 珠宝首饰专属字段：weight 克重（克，3 位小数）、price 单价（元，2 位小数）；
+     * 白名单透传 → 同步/导出备份自动携带，其他分类不产生该组字段 */
+    if (ext.jewelry) o.jewelry = {
+      weight: (ext.jewelry.weight === '' || ext.jewelry.weight == null) ? null : Math.max(0, Math.round((+ext.jewelry.weight || 0) * 1000) / 1000),
+      price: (ext.jewelry.price === '' || ext.jewelry.price == null) ? null : Math.max(0, Math.round((+ext.jewelry.price || 0) * 100) / 100)
+    };
     return o;
   }
   function catKeyOf(catId) {
@@ -224,16 +241,22 @@ window.BL.version = '1.6.1';
   }
   function normCat(c) {
     c = c || {};
+    var key = String(c.key || '').replace(/[^a-z0-9]/gi, '').slice(0, 16) || 'other';
     return {
       id: String(c.id || ''),
-      key: String(c.key || '').replace(/[^a-z0-9]/gi, '').slice(0, 16) || 'other',
+      key: key,
       name: String(c.name || '').trim().slice(0, 12) || '分类',
       icon: String(c.icon || '📦').slice(0, 4),
       color: /^#[0-9a-fA-F]{6}$/.test(c.color || '') ? c.color : '#8A94A6',
       sort: Math.round(+c.sort || 99),
       on: c.on === 0 ? 0 : 1,
-      sys: c.sys ? 1 : 0,
+      /* v1.7.0 权限修复：sys 标记按 key 兜底——内置 key 丢失 sys（旧版本数据/导入备份/
+       * 同步链路）时强制归位为内置，杜绝"内置分类可删"；自定义 key 不在集合内不受影响 */
+      sys: (c.sys || SYS_KEYS.indexOf(key) >= 0) ? 1 : 0,
       quick: c.quick ? 1 : 0,
+      /* v1.7.0 分类逻辑删除墓碑：合并时删除态胜出（unionDelWin），防多端"复活" */
+      del: c.del ? 1 : 0,
+      delTs: +c.delTs || 0,
       createdAt: +c.createdAt || 0,
       updatedAt: +c.updatedAt || 0
     };
@@ -265,6 +288,7 @@ window.BL.version = '1.6.1';
   function adoptCats(data, ts, ver) {
     store.cats = (Array.isArray(data) ? data : []).map(normCat).filter(function (r) { return r.id; });
     store.metaCats = { ver: ver || genVer(), ts: ts || 0, dirty: false };
+    ensureSysCats(); // 远端缺内置分类（旧版本端推送）时本端补齐并回推
     persistCats(); refreshItemKeys();
     if (store.onChange) store.onChange();
   }
@@ -305,7 +329,25 @@ window.BL.version = '1.6.1';
     store.metaItems = (mi && typeof mi.ts === 'number') ? mi : emptyMeta();
     if (store.metaItems.dirty === undefined) store.metaItems.dirty = false;
     if (!store.metaItems.ver) { store.metaItems = { ver: genVer(), ts: Date.now(), dirty: store.items.length > 0 }; persistItems(); }
+    /* v1.7.0 老数据自动补齐新增内置分类（如珠宝首饰）：有补充才标脏推送，多端收敛 */
+    if (ensureSysCats()) bump('cats');
   };
+
+  /* v1.7.0：补齐缺失的内置分类（按 key 判定，id 固定 'c-<key>' 多端合并天然收敛）。
+   * 调用时机：load / adoptCats（远端旧版本推送缺内置分类时本端补齐并回推）/ importJSON。
+   * 返回新增数量，0 表示无补充 */
+  function ensureSysCats() {
+    var added = 0;
+    SYS_CATS.forEach(function (sc) {
+      if (store.catByKey(sc.key)) return;
+      var now = Date.now();
+      store.cats.push(normCat({ id: 'c-' + sc.key, key: sc.key, name: sc.name, icon: sc.icon,
+        color: sc.color, sort: store.cats.length + 1, on: 1, sys: 1, quick: sc.quick,
+        createdAt: now, updatedAt: now }));
+      added++;
+    });
+    return added;
+  }
 
   function defaultCats() {
     var now = Date.now();
@@ -347,7 +389,8 @@ window.BL.version = '1.6.1';
     return null;
   };
   store.activeCats = function () {
-    return store.cats.filter(function (c) { return c.on; }).sort(function (a, b) { return a.sort - b.sort || a.createdAt - b.createdAt; });
+    /* v1.7.0：过滤已删除墓碑，所有表单/宫格/列表入口不出现已删分类 */
+    return store.cats.filter(function (c) { return c.on && !c.del; }).sort(function (a, b) { return a.sort - b.sort || a.createdAt - b.createdAt; });
   };
   store.quickCats = function () {
     return store.activeCats().filter(function (c) { return c.quick; });
@@ -379,13 +422,35 @@ window.BL.version = '1.6.1';
     c.updatedAt = Date.now();
     bump('cats');
   };
-  // 删除分类：仅自定义分类可删，且名下必须无记录（前端先引导迁移）
+  /* v1.7.0 删除分类改为逻辑删除墓碑（del/delTs）：
+   * 旧实现 splice 硬删，多端同步合并（unionById 并集）会把远端副本合并回来，
+   * 分类十几秒内"复活"，表现为"自定义分类删不掉"。墓碑 + unionDelWin 删除态胜出
+   * 后删除可跨端收敛；名下记录由前端先引导迁移（catMoveItems）再删。
+   * 内置分类（sys=1）禁止删除，双保险（前端无删除入口 + 存储层拦截）。 */
   store.catRemove = function (id) {
     var c = store.cat(id);
-    if (!c || c.sys || store.catCount(id) > 0) return false;
-    store.cats = store.cats.filter(function (x) { return x.id !== id; });
+    if (!c || c.sys) return false;
+    if (store.catCount(id) > 0) return false; // 防御：前端应先迁移名下记录
+    if (c.del) return true; // 幂等
+    c.del = 1; c.delTs = Date.now(); c.updatedAt = Date.now();
     bump('cats');
     return true;
+  };
+  /* v1.7.0：删除分类前的记录迁移——src 分类下全部未删除记录改挂 dst 分类，
+   * 冗余 key 同步修正（refreshItemKeys 语义）；返回迁移条数 */
+  store.catMoveItems = function (srcId, dstId) {
+    var dst = store.cat(dstId);
+    if (!dst || dst.del || !dst.on || dstId === srcId) return 0;
+    var n = 0;
+    store.items.forEach(function (it) {
+      if (it.del || it.catId !== srcId) return;
+      it.catId = dstId;
+      it.key = dst.key;
+      it.updatedAt = Date.now();
+      n++;
+    });
+    if (n) bump('items');
+    return n;
   };
   store.catMove = function (id, dir) {
     var list = store.cats.slice().sort(function (a, b) { return a.sort - b.sort || a.createdAt - b.createdAt; });
@@ -691,6 +756,7 @@ window.BL.version = '1.6.1';
     if (!hasAny) throw new Error('文件中没有家当管理数据');
     if (Array.isArray(sec.cats)) {
       store.cats = unionDelWin(store.cats, sec.cats, normCat);
+      ensureSysCats(); // 备份缺内置分类（旧版本导出）时补齐
       bump('cats');
     }
     if (Array.isArray(sec.roles)) {

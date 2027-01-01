@@ -512,7 +512,11 @@
       var ext = it.ext || {};
       var hay = (it.name + ' ' + (it.note || '') + ' ' + (it.code || '') + ' ' + (it.batch || '') +
         ' ' + (it.place || '') + ' ' + it.tags.join(' ') +
-        (ext.account ? ' ' + ext.account.account + ' ' + ext.account.url : '')).toLowerCase();
+        (ext.account ? ' ' + ext.account.account + ' ' + ext.account.url : '') +
+        /* v1.7.0 珠宝首饰：克重/单价纳入搜索 */
+        (ext.jewelry && (ext.jewelry.weight !== null || ext.jewelry.price !== null)
+          ? ' ' + (ext.jewelry.weight === null ? '' : ext.jewelry.weight) + ' ' + (ext.jewelry.price === null ? '' : ext.jewelry.price)
+          : '')).toLowerCase();
       if (hay.indexOf(q) < 0) return false;
     }
     return true;
@@ -557,6 +561,8 @@
     if (it.batch) tags.push('<span class="it-tag">批号 ' + esc(it.batch) + '</span>');
     if (it.files && it.files.length) tags.push('<span class="it-tag">📎 ' + it.files.length + '</span>');
     if (it.ext && it.ext.medicine && it.ext.medicine.stock !== null) tags.push('<span class="it-tag">库存 ' + it.ext.medicine.stock + '</span>');
+    /* v1.7.0 珠宝首饰：列表卡片展示克重标签 */
+    if (it.ext && it.ext.jewelry && it.ext.jewelry.weight !== null) tags.push('<span class="it-tag">💎 ' + it.ext.jewelry.weight + 'g</span>');
     it.tags.forEach(function (t) { tags.push('<span class="it-tag">' + esc(t) + '</span>'); });
     if (it.note) tags.push('<span class="it-tag">' + esc(it.note.length > 14 ? it.note.slice(0, 14) + '…' : it.note) + '</span>');
     return tags;
@@ -713,17 +719,19 @@
   /* ---------- 我的视图 ---------- */
   function renderMe() {
     var wrap = $('meWrap');
-    var cats = S.cats.slice().sort(function (a, b) { return a.sort - b.sort || a.createdAt - b.createdAt; });
+    /* v1.7.0：过滤已删除墓碑分类（del 分类不再展示）；标识区分内置/自定义 */
+    var cats = S.cats.filter(function (c) { return !c.del; }).sort(function (a, b) { return a.sort - b.sort || a.createdAt - b.createdAt; });
     var cc = S.catCounts();
     var roles = S.roleList();
     var mig = S.migrationInfo();
-    var html = '<div class="me-card"><div class="me-title">分类管理（长按宫格排序在此上下移）</div>';
+    var html = '<div class="me-card"><div class="me-title">分类管理（内置分类禁删，自定义分类可删）</div>';
     cats.forEach(function (c) {
       html += '<div class="mg-row" data-catrow="' + c.id + '">' +
         '<span class="mg-ic" style="background:' + c.color + '22">' + c.icon + '</span>' +
-        '<div class="mg-main"><div class="mg-name">' + esc(c.name) + (c.sys ? ' <span class="m-sub">内置</span>' : '') +
+        '<div class="mg-main"><div class="mg-name">' + esc(c.name) +
+        (c.sys ? ' <span class="m-sub">【内置】</span>' : ' <span class="m-sub">【自定义】</span>') +
         (c.quick ? ' <span class="m-sub">· 快捷</span>' : '') + (c.on ? '' : ' <span class="m-sub">· 已停用</span>') + '</div>' +
-        '<div class="mg-sub">' + (cc[c.id] || 0) + ' 项</div></div>' +
+        '<div class="mg-sub">' + (cc[c.id] || 0) + ' 项' + (c.sys ? ' · 不可删除' : '') + '</div></div>' +
         '<div class="mg-ops">' +
         '<button data-catup="' + c.id + '" title="上移">↑</button>' +
         '<button data-catdown="' + c.id + '" title="下移">↓</button>' +
@@ -772,7 +780,7 @@
       '<div class="me-row" id="opSync"><span class="m-ic">☁️</span><span class="m-name">同步状态</span><span class="m-sub">' + syncText() + '</span></div></div>';
 
     html += '<div class="me-card"><div class="me-about" style="padding:12px 14px;font-size:12px;color:var(--muted);line-height:1.8">家当管理 v' + VERSION +
-      '<br>证件 / 合同 / 发票 / 票据 / 保单 / 账号密码 / 药品 / 车辆 / 房产 / 银行卡<br>红＝已过期 · 橙＝7 天内 · 黄＝30 天内 · 附件原样保存不压缩</div></div>';
+      '<br>证件 / 合同 / 发票 / 票据 / 保单 / 账号密码 / 药品 / 珠宝首饰 / 车辆 / 房产 / 银行卡<br>红＝已过期 · 橙＝7 天内 · 黄＝30 天内 · 附件原样保存不压缩</div></div>';
     wrap.innerHTML = html;
   }
   function syncText() {
@@ -1027,6 +1035,14 @@
         kv('金额', ext.ticket.amount !== null ? '¥' + fmtMoney(ext.ticket.amount) : '') +
         kv('开票日期', esc(ext.ticket.date)) + kv('报销', ext.ticket.reimburse ? '需报销' : '') + '</div>';
     }
+    /* v1.7.0 珠宝信息分区：克重/单价/参考价值（克重×单价，两项都有才算） */
+    if (ext.jewelry && (ext.jewelry.weight !== null || ext.jewelry.price !== null)) {
+      var jv = ext.jewelry;
+      html += '<div class="d-sec"><div class="d-sec-t">珠宝信息</div>' +
+        kv('克重', jv.weight !== null ? jv.weight + ' g' : '') +
+        kv('单价', jv.price !== null ? '¥' + fmtMoney(jv.price) + '/克' : '') +
+        (jv.weight !== null && jv.price !== null ? kv('参考价值', '≈ ¥' + fmtMoney(Math.round(jv.weight * jv.price * 100) / 100)) : '') + '</div>';
+    }
 
     if ((it.flows && it.flows.length) || it.key === 'pay') {
       html += '<div class="d-sec"><div class="d-sec-t">充值 / 消费流水（余额按最后一笔）</div>';
@@ -1267,6 +1283,13 @@
       h += fr('开票日期', '<input id="f_tdate" type="date" value="' + esc(tk.date || '') + '">');
       h += '</div>';
       h += fr('报销状态', '<select id="f_treim"><option value="0"' + (tk.reimburse ? '' : ' selected') + '>不需要</option><option value="1"' + (tk.reimburse ? ' selected' : '') + '>需报销</option></select>');
+    } else if (key === 'jewelry') {
+      /* v1.7.0 珠宝首饰专属字段：克重 + 单价（仅珠宝首饰分类展示，其他分类不出现在表单） */
+      var jw = ext.jewelry || {};
+      h += '<div class="f-grid">';
+      h += fr('克重（克）', '<input id="f_jw" type="number" min="0" step="0.001" value="' + (jw.weight === null || jw.weight === undefined ? '' : jw.weight) + '" placeholder="如 52.360">');
+      h += fr('单价（元/克）', '<input id="f_jp" type="number" min="0" step="0.01" value="' + (jw.price === null || jw.price === undefined ? '' : jw.price) + '" placeholder="如 568.00">');
+      h += '</div>';
     }
     return h;
   }
@@ -1283,6 +1306,11 @@
       ext.medicine = { spec: v('f_mspec') || '', usage: v('f_musage') || '', stock: v('f_mstock') === '' || v('f_mstock') === undefined ? null : +v('f_mstock'), cycle: v('f_mcycle') || '' };
     } else if (key === 'ticket' || key === 'invoice' || key === 'policy') {
       ext.ticket = { type: v('f_tt') || '', no: v('f_tn') || '', amount: v('f_tamt') === '' || v('f_tamt') === undefined ? null : +v('f_tamt'), date: v('f_tdate') || '', reimburse: v('f_treim') === '1' };
+    } else if (key === 'jewelry') {
+      ext.jewelry = {
+        weight: v('f_jw') === '' || v('f_jw') === undefined ? null : +v('f_jw'),
+        price: v('f_jp') === '' || v('f_jp') === undefined ? null : +v('f_jp')
+      };
     }
     return ext;
   }
@@ -1580,6 +1608,35 @@
     });
   }
 
+  /* ---------- v1.7.0 删除分类（名下有记录时引导迁移） ----------
+   * 需求：删除分类前检查数据，提示"该分类下存在数据"并提供【移动到其他分类】选项。
+   * 流程：选目标分类 → catMoveItems 批量迁移 → catRemove 逻辑删除（多端同步收敛）。 */
+  function openCatMoveDelete(catId, n) {
+    var c = S.cat(catId);
+    if (!c || c.del) return;
+    /* 迁移目标候选：其他未删除且启用中的分类（内置/自定义均可） */
+    var targets = S.activeCats().filter(function (x) { return x.id !== catId; });
+    if (!targets.length) { toast('没有其他分类可迁移，请先新增分类'); return; }
+    var html = '<div class="priv-note">分类「' + esc(c.name) + '」下存在 <b>' + n + '</b> 项家当数据，无法直接删除。' +
+      '选择目标分类，这 ' + n + ' 项家当将全部移动过去，然后删除该分类。</div>' +
+      '<div class="f-row"><label class="f-label">移动到</label><select id="cmd_target">' +
+      targets.map(function (x) {
+        return '<option value="' + x.id + '">' + x.icon + ' ' + esc(x.name) + '</option>';
+      }).join('') + '</select></div>' +
+      '<div class="sheet-actions"><button class="btn" id="cmd_cancel">取消</button>' +
+      '<button class="btn danger" id="cmd_ok">移动 ' + n + ' 项并删除分类</button></div>';
+    openSheet(html);
+    $('cmd_cancel').addEventListener('click', closeSheet);
+    $('cmd_ok').addEventListener('click', function () {
+      var dst = $('cmd_target').value;
+      var moved = S.catMoveItems(catId, dst);
+      if (!moved) { toast('迁移失败，请重试'); return; }
+      if (!S.catRemove(catId)) { toast('删除失败'); return; }
+      closeSheet();
+      toast('已移动 ' + moved + ' 项家当并删除分类');
+    });
+  }
+
   /* ---------- 附件上传 ---------- */
   /* v1.6.0：fileInput 按 attachTarget 分发——'detail' 详情直传（原行为），
    * 'form' 表单暂存（保存时才落盘，取消零残留）；cameraInput 提供拍照入口 */
@@ -1874,10 +1931,14 @@
     if (catDel) {
       var cid = catDel.getAttribute('data-catdel');
       var c = S.cat(cid);
+      if (!c || c.del) return;
+      /* v1.7.0 权限修复：内置分类禁删（前端拦截 + toast 明示原因）；自定义分类允许删 */
+      if (c.sys) { toast('「' + c.name + '」为系统内置分类，不可删除'); return; }
       var n = S.catCount(cid);
-      if (n > 0) { toast('该分类下还有 ' + n + ' 项家当，请先改分类再删除'); return; }
-      confirmDo('删除分类', '删除「' + (c ? c.name : '') + '」？仅自定义空分类可删。', true, function () {
-        if (!S.catRemove(cid)) toast('删除失败');
+      if (n > 0) { openCatMoveDelete(cid, n); return; } // 名下有记录：弹窗引导迁移
+      confirmDo('删除分类', '删除自定义分类「' + c.name + '」？删除会多端同步，记录数据不受影响。', true, function () {
+        if (S.catRemove(cid)) toast('已删除');
+        else toast('删除失败');
       });
       return;
     }
