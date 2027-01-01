@@ -559,6 +559,8 @@
     if (it.balance !== null) tags.push('<span class="it-tag balance">余额 ¥' + fmtMoney(it.balance) + '</span>');
     if (it.qty !== null) tags.push('<span class="it-tag">数量 ' + it.qty + '</span>');
     if (it.batch) tags.push('<span class="it-tag">批号 ' + esc(it.batch) + '</span>');
+    /* v1.8.0 购买时间：列表卡片标签展示 */
+    if (it.buy) tags.push('<span class="it-tag">🛒 购于 ' + esc(it.buy) + '</span>');
     if (it.files && it.files.length) tags.push('<span class="it-tag">📎 ' + it.files.length + '</span>');
     if (it.ext && it.ext.medicine && it.ext.medicine.stock !== null) tags.push('<span class="it-tag">库存 ' + it.ext.medicine.stock + '</span>');
     /* v1.7.0 珠宝首饰：列表卡片展示克重标签 */
@@ -724,19 +726,19 @@
     var cc = S.catCounts();
     var roles = S.roleList();
     var mig = S.migrationInfo();
-    var html = '<div class="me-card"><div class="me-title">分类管理（内置分类禁删，自定义分类可删）</div>';
+    var html = '<div class="me-card"><div class="me-title">分类管理（内置/自定义分类均可删除，有数据先迁移）</div>';
     cats.forEach(function (c) {
       html += '<div class="mg-row" data-catrow="' + c.id + '">' +
         '<span class="mg-ic" style="background:' + c.color + '22">' + c.icon + '</span>' +
         '<div class="mg-main"><div class="mg-name">' + esc(c.name) +
         (c.sys ? ' <span class="m-sub">【内置】</span>' : ' <span class="m-sub">【自定义】</span>') +
         (c.quick ? ' <span class="m-sub">· 快捷</span>' : '') + (c.on ? '' : ' <span class="m-sub">· 已停用</span>') + '</div>' +
-        '<div class="mg-sub">' + (cc[c.id] || 0) + ' 项' + (c.sys ? ' · 不可删除' : '') + '</div></div>' +
+        '<div class="mg-sub">' + (cc[c.id] || 0) + ' 项' + (c.sys ? ' · 内置' : '') + '</div></div>' +
         '<div class="mg-ops">' +
         '<button data-catup="' + c.id + '" title="上移">↑</button>' +
         '<button data-catdown="' + c.id + '" title="下移">↓</button>' +
         '<button data-catedit="' + c.id + '">✎</button>' +
-        (c.sys ? '' : '<button data-catdel="' + c.id + '" class="off-op">✕</button>') +
+        '<button data-catdel="' + c.id + '" class="off-op">✕</button>' +
         '</div></div>';
     });
     html += '<div class="me-row" id="opAddCat"><span class="m-ic">➕</span><span class="m-name">新增分类</span><span class="m-arrow">›</span></div></div>';
@@ -983,6 +985,7 @@
     }
     html += kv('编号', esc(it.code) || (it.batch ? esc(it.batch) : ''), true);
     html += kv('存放位置', esc(it.place));
+    html += kv('购买时间', it.buy ? esc(it.buy) : ''); // v1.8.0：有值才展示（kv 空行隐藏）
     html += kv('到期', it.end ? esc(it.end) + '（' + daysText(left) + '）' : '长期有效');
     if (it.mode === 'dur' && it.start) html += kv('起算', esc(it.start) + ' + ' + it.durN + ({ y: '年', m: '月', d: '天' }[it.durUnit] || ''));
     html += kv('提醒', it.remindDays > 0 ? '提前 ' + it.remindDays + ' 天' : '不提醒');
@@ -1354,6 +1357,11 @@
       '<input id="f_code" value="' + esc(it ? it.code : '') + '" maxlength="60"></div>' +
       '<div class="f-row"><label class="f-label">存放位置</label>' +
       '<input id="f_place" value="' + esc(it ? it.place : '') + '" maxlength="60" placeholder="如 书房保险柜"></div></div>';
+    /* v1.8.0 购买时间（2027-01-01 需求二）：通用字段，账号密码类无购买语义不展示（同数量/批号口径） */
+    if (key !== 'account') {
+      html += '<div class="f-row"><label class="f-label">购买时间（留空 = 未记录）</label>' +
+        '<input id="f_buy" type="date" value="' + esc(it && it.buy || '') + '"></div>';
+    }
     /* 数量 / 批号 / 余额维护入口（旧到期管家能力平移：会员卡余额、药品批号、数量；
      * 账号密码类无此需求，隐藏以保持表单紧凑） */
     if (key !== 'account') {
@@ -1479,6 +1487,8 @@
         note: $('f_note').value.trim(),
         ext: readExtForm(c ? c.key : 'other')
       };
+      /* v1.8.0 购买时间：patch 不带该键 → 编辑保留原值（账号表单无此输入不覆盖旧数据） */
+      if (key !== 'account' && $('f_buy')) patch.buy = $('f_buy').value;
       /* 药品不写 member：patch 不带该键 → 编辑保留原值，新增落默认 ''（家庭共享，历史值不清空） */
       if (!c || c.key !== 'medicine') patch.member = $('f_member') ? $('f_member').value : '';
       if (curMode === 'end') {
@@ -1932,11 +1942,11 @@
       var cid = catDel.getAttribute('data-catdel');
       var c = S.cat(cid);
       if (!c || c.del) return;
-      /* v1.7.0 权限修复：内置分类禁删（前端拦截 + toast 明示原因）；自定义分类允许删 */
-      if (c.sys) { toast('「' + c.name + '」为系统内置分类，不可删除'); return; }
+      /* v1.8.0 权限放开（2027-01-01 需求二）：内置/自定义分类均可删除；
+       * 名下有记录 → 弹窗引导「移动到其他分类」或取消，防数据孤立 */
       var n = S.catCount(cid);
       if (n > 0) { openCatMoveDelete(cid, n); return; } // 名下有记录：弹窗引导迁移
-      confirmDo('删除分类', '删除自定义分类「' + c.name + '」？删除会多端同步，记录数据不受影响。', true, function () {
+      confirmDo('删除分类', '删除分类「' + c.name + '」？删除会多端同步，记录数据不受影响。', true, function () {
         if (S.catRemove(cid)) toast('已删除');
         else toast('删除失败');
       });

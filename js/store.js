@@ -16,16 +16,16 @@
  * 迁移：首次打开把 ex_items_v1（到期管家）/ av_vault_v1+av_roles_v1（账号管家）
  *   只读复制为本模块数据（源数据不动，bl_migrated_v1 幂等标记）。
  * 删除：逻辑删除（del/delTs），合并时删除态胜出，防多端"复活"。
- * 分类（v1.7.0）：内置分类 sys=1 禁止删除，自定义分类允许删除；
- *   分类删除同为逻辑删除墓碑（del/delTs），unionDelWin 删除态胜出防多端复活；
- *   normCat 按 key 兜底修复内置标记（旧数据/导入丢失 sys 时自动归位，自定义 key
- *   恒为 'x'+随机 不会与内置 key 撞车）；ensureSysCats 在加载/同步/导入后补齐
- *   缺失的内置分类（老数据自动获得新增分类，如珠宝首饰）。
+ * 分类（v1.7.0 墓碑 / v1.8.0 放开权限）：内置分类 sys=1 与自定义分类均可删除（sys 标记
+ *   保留仅用于展示区分）；分类删除同为逻辑删除墓碑（del/delTs），unionDelWin 删除态胜出
+ *   防多端复活；normCat 按 key 兜底修复内置标记（旧数据/导入丢失 sys 时自动归位，自定义
+ *   key 恒为 'x'+随机 不会与内置 key 撞车）；ensureSysCats 在加载/同步/导入后补齐缺失的
+ *   内置分类（catByKey 命中墓碑不补，已删内置分类不会被自动复活）。
  * 分类扩展字段（v1.7.0）：珠宝首饰 ext.jewelry = { weight 克重(g), price 单价(元) }，
  *   白名单校验随同步/导出透传。
  */
 window.BL = window.BL || {};
-window.BL.version = '1.7.0';
+window.BL.version = '1.8.0';
 
 (function () {
   'use strict';
@@ -35,7 +35,7 @@ window.BL.version = '1.7.0';
   var KEY_MC = 'bl_meta_cats_v1', KEY_MI = 'bl_meta_items_v1';
   var KEY_MIG = 'bl_migrated_v1', KEY_DEV = 'xj_device';
 
-  /* ---------- 系统内置分类（sys=1 可停用不可删） ---------- */
+  /* ---------- 系统内置分类（sys=1 展示区分用；v1.8.0 起可停用可删除） ---------- */
   var SYS_CATS = [
     { key: 'cert',     name: '证件',        icon: '🪪', color: '#4C8DFF', quick: 1 },
     { key: 'contract', name: '合同',        icon: '📄', color: '#8A6CF0', quick: 1 },
@@ -220,6 +220,9 @@ window.BL.version = '1.7.0';
       member: String(it.member || '').trim().slice(0, 20),
       code: String(it.code || '').trim().slice(0, 60),
       place: String(it.place || '').trim().slice(0, 60),
+      /* v1.8.0 购买时间（通用字段，2027-01-01 需求二）：YYYY-MM-DD 或 ''（留空）；
+       * 旧数据缺失归 '' 不破坏记录，白名单透传 → 同步/导入/导出自动携带 */
+      buy: isDate(it.buy) ? it.buy : '',
       mode: mode, start: start, durN: durN, durUnit: durUnit, end: end,
       remindDays: Math.max(0, Math.min(365, Math.round(+it.remindDays || 0))),
       done: it.done ? 1 : 0,
@@ -250,8 +253,9 @@ window.BL.version = '1.7.0';
       color: /^#[0-9a-fA-F]{6}$/.test(c.color || '') ? c.color : '#8A94A6',
       sort: Math.round(+c.sort || 99),
       on: c.on === 0 ? 0 : 1,
-      /* v1.7.0 权限修复：sys 标记按 key 兜底——内置 key 丢失 sys（旧版本数据/导入备份/
-       * 同步链路）时强制归位为内置，杜绝"内置分类可删"；自定义 key 不在集合内不受影响 */
+      /* sys 标记按 key 兜底——内置 key 丢失 sys（旧版本数据/导入备份/同步链路）时
+       * 强制归位为内置；v1.8.0 起该标记仅用于展示区分（【内置】徽标），
+       * 删除权限已放开；自定义 key 不在集合内不受影响 */
       sys: (c.sys || SYS_KEYS.indexOf(key) >= 0) ? 1 : 0,
       quick: c.quick ? 1 : 0,
       /* v1.7.0 分类逻辑删除墓碑：合并时删除态胜出（unionDelWin），防多端"复活" */
@@ -335,7 +339,9 @@ window.BL.version = '1.7.0';
 
   /* v1.7.0：补齐缺失的内置分类（按 key 判定，id 固定 'c-<key>' 多端合并天然收敛）。
    * 调用时机：load / adoptCats（远端旧版本推送缺内置分类时本端补齐并回推）/ importJSON。
-   * 返回新增数量，0 表示无补充 */
+   * 返回新增数量，0 表示无补充。
+   * v1.8.0 注意：catByKey 含删除墓碑 → 用户已删的内置分类（墓碑在）不会被本函数复活，
+   * 多端经墓碑 unionDelWin 收敛，删除意图跨端保持 */
   function ensureSysCats() {
     var added = 0;
     SYS_CATS.forEach(function (sc) {
@@ -426,10 +432,12 @@ window.BL.version = '1.7.0';
    * 旧实现 splice 硬删，多端同步合并（unionById 并集）会把远端副本合并回来，
    * 分类十几秒内"复活"，表现为"自定义分类删不掉"。墓碑 + unionDelWin 删除态胜出
    * 后删除可跨端收敛；名下记录由前端先引导迁移（catMoveItems）再删。
-   * 内置分类（sys=1）禁止删除，双保险（前端无删除入口 + 存储层拦截）。 */
+   * v1.8.0 放开删除权限：内置分类（sys=1）与自定义分类均可删除（2027-01-01 需求二），
+   * 多端收敛天然成立——内置分类 id 固定 'c-<key>'，墓碑同 id 合并 unionDelWin 删除态
+   * 胜出；catByKey 命中墓碑 → ensureSysCats 不会把已删内置分类重新补回。 */
   store.catRemove = function (id) {
     var c = store.cat(id);
-    if (!c || c.sys) return false;
+    if (!c) return false;
     if (store.catCount(id) > 0) return false; // 防御：前端应先迁移名下记录
     if (c.del) return true; // 幂等
     c.del = 1; c.delTs = Date.now(); c.updatedAt = Date.now();
